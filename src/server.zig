@@ -10,6 +10,7 @@ pub const Server = struct {
     info: protocol.Implementation,
     tools: []const protocol.Tool,
     max_request_bytes: usize = 1024 * 1024,
+    max_tool_text_bytes: usize = 1024 * 1024,
 
     /// Returns allocator-owned JSON response, or null for notifications.
     /// Caller must free the returned bytes. One call handles one message.
@@ -19,6 +20,7 @@ pub const Server = struct {
         const aa = arena.allocator();
 
         var parsed = rpc.parse(aa, input, self.max_request_bytes) catch |err| {
+            if (err == error.OutOfMemory) return err;
             const invalid = err == error.InvalidEnvelope or err == error.MessageTooLarge;
             return try rpc.failure(allocator, .null, if (invalid) protocol.ErrorCode.invalid_request else protocol.ErrorCode.parse_error, if (invalid) "Invalid request" else "Parse error");
         };
@@ -31,10 +33,11 @@ pub const Server = struct {
         const id = req.id.?;
         const method = req.method.?;
         if (std.mem.eql(u8, method, "server/discover")) {
-            if (detectMode(req.params) catch null) |mode| {
+            const discovery_mode = detectMode(req.params) catch |err| {
+                return try rpc.failure(allocator, id, if (err == error.UnsupportedProtocolVersion) protocol.ErrorCode.unsupported_protocol_version else protocol.ErrorCode.invalid_params, "Invalid discovery metadata");
+            })) |mode| {
                 if (mode == .legacy and req.params != null) {
                     return try rpc.failure(allocator, id, protocol.ErrorCode.unsupported_protocol_version, "Unsupported protocol version");
-                }
             }
             return try rpc.success(allocator, id, .{
                 .resultType = "complete",
@@ -100,10 +103,16 @@ pub const Server = struct {
 
             for (self.tools) |tool| {
                 if (std.mem.eql(u8, name.string, tool.name)) {
-                    const result = tool.call(tool.context, aa, arguments) catch .{
+                    const result = tool.call(tool.context, aa, arguments) catch protocol.ToolResult{
                         .content = &[_]protocol.TextContent{.{ .text = "Tool execution failed" }},
                         .isError = true,
                     };
+                    var remaining = self.max_tool_text_bytes;
+                    for (result.content) |item| {
+                        if (item.text.len > remaining)
+                            return try rpc.failure(allocator, id, protocol.ErrorCode.internal_error, "Tool output limit exceeded");
+                        remaining -= item.text.len;
+                    }
                     if (mode == .modern) return try rpc.success(allocator, id, .{
                         .resultType = "complete",
                         .content = result.content,
