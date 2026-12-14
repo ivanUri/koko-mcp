@@ -1,0 +1,161 @@
+//! Strict, allocation-owned JSON-RPC 2.0 single-message envelope.
+const std = @import("std");
+
+pub const Kind = enum { request, notification, success, failure };
+
+pub const RpcError = struct {
+    code: i64,
+    message: []const u8,
+    data: ?std.json.Value = null,
+};
+
+pub const Envelope = struct {
+    kind: Kind,
+    id: ?std.json.Value = null,
+    method: ?[]const u8 = null,
+    params: ?std.json.Value = null,
+    result: ?std.json.Value = null,
+    fault: ?RpcError = null,
+};
+
+pub const Parsed = struct {
+    document: std.json.Parsed(std.json.Value),
+    envelope: Envelope,
+
+    pub fn deinit(self: *Parsed) void {
+        self.document.deinit();
+    }
+};
+
+fn validId(value: std.json.Value, allow_null: bool) bool {
+    return switch (value) {
+        .integer, .string => true,
+        .null => allow_null,
+        else => false,
+    };
+}
+
+pub fn parse(allocator: std.mem.Allocator, bytes: []const u8, max_bytes: usize) !Parsed {
+    if (bytes.len > max_bytes) return error.MessageTooLarge;
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, bytes, .{ .allocate = .alloc_always });
+    errdefer parsed.deinit();
+
+    const obj = switch (parsed.value) {
+        .object => |object| object,
+        else => return error.InvalidEnvelope,
+    };
+    const version = obj.get("jsonrpc") orelse return error.InvalidEnvelope;
+    if (version != .string or !std.mem.eql(u8, version.string, "2.0")) return error.InvalidEnvelope;
+
+    const method = obj.get("method");
+    const id = obj.get("id");
+    const result = obj.get("result");
+    const fault = obj.get("error");
+
+    var envelope: Envelope = undefined;
+    if (method) |m| {
+        if (result != null or fault != null) return error.InvalidEnvelope;
+        if (m != .string or m.string.len == 0) return error.InvalidEnvelope;
+        if (id) |v| {
+            if (!validId(v, false)) return error.InvalidEnvelope;
+        }
+        const params = obj.get("params");
+        if (params) |p| {
+            if (p != .object and p != .array) return error.InvalidEnvelope;
+        }
+        envelope = .{
+            .kind = if (id == null) .notification else .request,
+            .id = id,
+            .method = m.string,
+            .params = params,
+        };
+    } else {
+        if (id == null or !validId(id.?, true)) return error.InvalidEnvelope;
+        if ((result == null) == (fault == null)) return error.InvalidEnvelope;
+        if (fault) |err_value| {
+            const err_obj = switch (err_value) {
+                .object => |object| object,
+                else => return error.InvalidEnvelope,
+            };
+            const code = err_obj.get("code") orelse return error.InvalidEnvelope;
+            const message = err_obj.get("message") orelse return error.InvalidEnvelope;
+            if (code != .integer or message != .string) return error.InvalidEnvelope;
+            envelope = .{
+                .kind = .failure,
+                .id = id,
+                .fault = .{
+                    .code = code.integer,
+                    .message = message.string,
+                    .data = err_obj.get("data"),
+                },
+            };
+        } else {
+            envelope = .{ .kind = .success, .id = id, .result = result };
+        }
+    }
+    return .{ .document = parsed, .envelope = envelope };
+}
+
+pub fn success(allocator: std.mem.Allocator, id: std.json.Value, result: anytype) ![]u8 {
+    return std.json.Stringify.valueAlloc(allocator, .{
+        .jsonrpc = "2.0",
+        .id = id,
+        .result = result,
+    }, .{});
+}
+
+pub fn failure(allocator: std.mem.Allocator, id: std.json.Value, code: i64, message: []const u8) ![]u8 {
+    return std.json.Stringify.valueAlloc(allocator, .{
+        .jsonrpc = "2.0",
+        .id = id,
+        .@"error" = .{ .code = code, .message = message },
+    }, .{});
+}
+
+test "decode requests, notifications and results" {
+    const allocator = std.testing.allocator;
+    var req = try parse(allocator, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\",\"params\":{}}", 1024);
+    defer req.deinit();
+    try std.testing.expectEqual(Kind.request, req.envelope.kind);
+    try std.testing.expectEqualStrings("tools/list", req.envelope.method.?);
+    var notification = try parse(allocator, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", 1024);
+    defer notification.deinit();
+    try std.testing.expectEqual(Kind.notification, notification.envelope.kind);
+    var response = try parse(allocator, "{\"jsonrpc\":\"2.0\",\"id\":\"abc\",\"result\":{}}", 1024);
+    defer response.deinit();
+    try std.testing.expectEqual(Kind.success, response.envelope.kind);
+}
+
+test "reject invalid JSON-RPC envelopes" {
+    const allocator = std.testing.allocator;
+    const bad = [_][]const u8{
+        "[]",
+        "{\"jsonrpc\":\"1.0\",\"method\":\"hi\",\"id\":1}",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"hi\",\"id\":null}",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"hi\",\"id\":1.5}",
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{},\"error\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":1}",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"hi\",\"params\":false}",
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":\"-1\",\"message\":\"x\"}}",
+    };
+    for (bad) |line| {
+        try std.testing.expectError(error.InvalidEnvelope, parse(allocator, line, 1024));
+    }
+    try std.testing.expectError(error.MessageTooLarge, parse(allocator, "{}", 1));
+}
+
+test "roundtrip result and error encoding" {
+    const allocator = std.testing.allocator;
+    const id: std.json.Value = .{ .integer = 3 };
+    const encoded = try success(allocator, id, .{ .ok = true });
+    defer allocator.free(encoded);
+    var success_msg = try parse(allocator, encoded, 1024);
+    defer success_msg.deinit();
+    try std.testing.expectEqual(Kind.success, success_msg.envelope.kind);
+
+    const encoded_err = try failure(allocator, id, -32601, "Method not found");
+    defer allocator.free(encoded_err);
+    var error_msg = try parse(allocator, encoded_err, 1024);
+    defer error_msg.deinit();
+    try std.testing.expectEqual(Kind.failure, error_msg.envelope.kind);
+}

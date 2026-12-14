@@ -1,0 +1,7 @@
+.{
+    .name = .koko_mcp,
+    .version = "0.1.0-dev",
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{},
+    .paths = .{ "src/", "build.zig", "build.zig.zon", "README.md", "LICENSE", "NOTICE.md", "docs/", "examples/" },
+}
