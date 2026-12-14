@@ -7,7 +7,9 @@ pub const Framer = @import("framing.zig").Framer;
 pub const client = @import("client.zig");
 pub const schema = @import("schema.zig");
 pub const transport = @import("transport.zig");
+pub const http = @import("http.zig");
 test {
+    _ = @import("http.zig");
     _ = @import("transport.zig");
     _ = @import("schema.zig");
     _ = @import("session.zig");

@@ -28,3 +28,33 @@ test "correlate response" {
     defer parsed.deinit();
     try std.testing.expectError(error.MismatchedId, response(a, reply, 1024, 4));
 }
+
+pub const Client = struct {
+    context: ?*anyopaque = null,
+    exchange: *const fn (?*anyopaque, std.mem.Allocator, []const u8) anyerror![]u8,
+    next_id: i64 = 1,
+    max_response_bytes: usize = 1024 * 1024,
+    /// Exchange must return allocator-owned response bytes.
+    pub fn call(self: *Client, a: std.mem.Allocator, method: []const u8, params: std.json.Value) !rpc.Parsed {
+        if (self.next_id == std.math.maxInt(i64)) return error.IdExhausted;
+        const id = self.next_id;
+        self.next_id += 1;
+        const bytes = try request(a, id, method, params);
+        defer a.free(bytes);
+        const reply = try self.exchange(self.context, a, bytes);
+        defer a.free(reply);
+        return response(a, reply, self.max_response_bytes, id);
+    }
+};
+fn loopback(ctx: ?*anyopaque, a: std.mem.Allocator, bytes: []const u8) ![]u8 {
+    const server: *const @import("server.zig").Server = @ptrCast(@alignCast(ctx.?));
+    return (try server.handle(a, bytes)) orelse error.MissingResponse;
+}
+test "client loopback call" {
+    const a = std.testing.allocator;
+    var server: @import("server.zig").Server = .{ .info = .{ .name = "test", .version = "1" }, .tools = &.{} };
+    var c: Client = .{ .context = &server, .exchange = loopback };
+    var result = try c.call(a, "ping", .null);
+    defer result.deinit();
+    try std.testing.expectEqual(rpc.Kind.success, result.envelope.kind);
+}

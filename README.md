@@ -36,3 +36,7 @@ MIT licensed original code, independently written against public MCP/JSON-RPC sp
 
 - [MCP 2026-07-28 specification](https://modelcontextprotocol.io/specification/2026-07-28)
 - [MCP 2025-11-25 specification](https://modelcontextprotocol.io/specification/2025-11-25)
+
+## Embedding adapters (experimental)
+
+`transport.serve` pumps bounded NDJSON over caller-supplied read/write callbacks. `client.Client` provides synchronous request correlation over a caller-supplied exchange. `http.handle` is a stateless modern JSON HTTP endpoint adapter with exact origin allowlist and optional authorization callback. The host must implement HTTP parsing, sockets, TLS, response headers and authentication policy. SSE, custom mirrored parameter headers, full OAuth, OS stdio executable and conformance remain unimplemented. These adapters are not production-ready.

@@ -1,0 +1,88 @@
+//! Stateless HTTP JSON endpoint adapter. Host owns sockets, TLS and header parsing.
+const std = @import("std");
+const rpc = @import("rpc.zig");
+const protocol = @import("protocol.zig");
+const Server = @import("server.zig").Server;
+pub const Request = struct {
+    method: []const u8 = "POST",
+    path: []const u8 = "/mcp",
+    origin: ?[]const u8 = null,
+    authorization: ?[]const u8 = null,
+    content_type: []const u8 = "application/json",
+    accept_json: bool = true,
+    accept_sse: bool = true,
+    version: ?[]const u8 = null,
+    rpc_method: ?[]const u8 = null,
+    rpc_name: ?[]const u8 = null,
+    body: []const u8,
+};
+pub const Response = struct {
+    status: u16,
+    body: ?[]u8 = null,
+    pub fn deinit(self: Response, a: std.mem.Allocator) void {
+        if (self.body) |b| a.free(b);
+    }
+};
+pub const Policy = struct {
+    path: []const u8 = "/mcp",
+    origins: []const []const u8 = &.{},
+    context: ?*anyopaque = null,
+    authorize: ?*const fn (?*anyopaque, ?[]const u8) bool = null,
+};
+fn eq(a: []const u8, b: []const u8) bool { return std.mem.eql(u8, a, b); }
+fn field(v: std.json.Value, key: []const u8) ?[]const u8 {
+    if (v != .object) return null;
+    const x = v.object.get(key) orelse return null;
+    return if (x == .string) x.string else null;
+}
+fn match(actual: ?[]const u8, expected: ?[]const u8) bool {
+    if (actual == null or expected == null) return actual == null and expected == null;
+    return eq(actual.?, expected.?);
+}
+pub fn handle(server: *const Server, a: std.mem.Allocator, policy: Policy, req: Request) !Response {
+    if (req.origin) |origin| {
+        var allowed = false;
+        for (policy.origins) |candidate| if (eq(origin, candidate)) { allowed = true; break; };
+        if (!allowed) return .{ .status = 403 };
+    }
+    if (policy.authorize) |auth| {
+        if (!auth(policy.context, req.authorization)) return .{ .status = 401 };
+    }
+    if (!eq(req.path, policy.path)) return .{ .status = 404 };
+    if (!eq(req.method, "POST")) return .{ .status = 405 };
+    if (!eq(req.content_type, "application/json")) return .{ .status = 415 };
+    if (!req.accept_json or !req.accept_sse) return .{ .status = 406 };
+    if (req.body.len > server.max_request_bytes) return .{ .status = 413 };
+    var parsed = rpc.parse(a, req.body, server.max_request_bytes) catch |err| {
+        if (err == error.OutOfMemory) return err;
+        return .{ .status = 400, .body = try rpc.failure(a, .null, -32600, "Invalid request") };
+    };
+    defer parsed.deinit();
+    const env = parsed.envelope;
+    if (env.kind != .request and env.kind != .notification) return .{ .status = 400 };
+    if (env.kind == .notification) return .{ .status = 202 };
+    const params = env.params orelse std.json.Value.null;
+    const meta = if (params == .object) params.object.get("_meta") orelse .null else .null;
+    const version = field(meta, "io.modelcontextprotocol/protocolVersion");
+    const method = env.method.?;
+    const name = if (eq(method, "tools/call") or eq(method, "prompts/get")) field(params, "name") else if (eq(method, "resources/read")) field(params, "uri") else null;
+    if (version == null or !match(req.version, version) or !match(req.rpc_method, method) or !match(req.rpc_name, name))
+        return .{ .status = 400, .body = try rpc.failure(a, env.id.?, -32020, "Header mismatch") };
+    if (!eq(version.?, protocol.modern_version)) return .{ .status = 400, .body = try rpc.failure(a, env.id.?, -32022, "Unsupported protocol version") };
+    return .{ .status = 200, .body = try server.handle(a, req.body) };
+}
+test "HTTP origin, method and metadata checks" {
+    const a = std.testing.allocator;
+    const server: Server = .{ .info = .{ .name = "test", .version = "1" }, .tools = &.{} };
+    var req: Request = .{ .body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}", .version = protocol.modern_version, .rpc_method = "tools/list" };
+    req.origin = "https://untrusted.example";
+    try std.testing.expectEqual(@as(u16, 403), (try handle(&server, a, .{}, req)).status);
+    req.origin = null;
+    const ok = try handle(&server, a, .{}, req);
+    defer ok.deinit(a);
+    try std.testing.expectEqual(@as(u16, 200), ok.status);
+    req.rpc_method = "tools/call";
+    const bad = try handle(&server, a, .{}, req);
+    defer bad.deinit(a);
+    try std.testing.expectEqual(@as(u16, 400), bad.status);
+}
