@@ -37,3 +37,21 @@ pub const ErrorCode = struct {
     pub const internal_error: i64 = -32603;
     pub const unsupported_protocol_version: i64 = -32022;
 };
+
+pub const Resource = struct {
+    uri: []const u8,
+    name: []const u8,
+    description: []const u8 = "",
+    mimeType: []const u8 = "text/plain",
+    context: ?*anyopaque = null,
+    read: *const fn (?*anyopaque, std.mem.Allocator) anyerror![]const u8,
+};
+pub const PromptArgument = struct { name: []const u8, description: []const u8 = "", required: bool = false };
+pub const PromptMessage = struct { role: []const u8, content: TextContent };
+pub const Prompt = struct {
+    name: []const u8,
+    description: []const u8 = "",
+    arguments: []const PromptArgument = &.{},
+    context: ?*anyopaque = null,
+    get: *const fn (?*anyopaque, std.mem.Allocator, std.json.Value) anyerror![]const PromptMessage,
+};

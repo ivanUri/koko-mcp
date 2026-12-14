@@ -9,6 +9,9 @@ const Mode = enum { legacy, modern };
 pub const Server = struct {
     info: protocol.Implementation,
     tools: []const protocol.Tool,
+    resources: []const protocol.Resource = &.{},
+    prompts: []const protocol.Prompt = &.{},
+    max_content_items: usize = 4096,
     max_request_bytes: usize = 1024 * 1024,
     validate_tool_arguments: bool = false,
     max_tool_text_bytes: usize = 1024 * 1024,
@@ -57,7 +60,7 @@ pub const Server = struct {
                 return try rpc.failure(allocator, id, protocol.ErrorCode.unsupported_protocol_version, "Unsupported protocol version");
             return try rpc.success(allocator, id, .{
                 .protocolVersion = protocol.legacy_version,
-                .capabilities = .{ .tools = .{} },
+                .capabilities = .{ .tools = .{}, .resources = .{}, .prompts = .{} },
                 .serverInfo = self.info,
             });
         }
@@ -68,6 +71,48 @@ pub const Server = struct {
 
         if (std.mem.eql(u8, method, "ping") and mode == .legacy) {
             return try rpc.success(allocator, id, .{});
+        }
+        if (mode == .legacy and std.mem.eql(u8, method, "resources/list")) {
+            const Wire = struct { uri: []const u8, name: []const u8, description: []const u8, mimeType: []const u8 };
+            const list = try aa.alloc(Wire, self.resources.len);
+            for (self.resources, 0..) |r, i| list[i] = .{ .uri = r.uri, .name = r.name, .description = r.description, .mimeType = r.mimeType };
+            return try rpc.success(allocator, id, .{ .resources = list });
+        }
+        if (mode == .legacy and std.mem.eql(u8, method, "resources/read")) {
+            const uri = stringParam(req.params, "uri") orelse return try rpc.failure(allocator, id, -32602, "Missing resource URI");
+            for (self.resources) |r| {
+                if (!std.mem.eql(u8, r.uri, uri)) continue;
+                const body = r.read(r.context, aa) catch return try rpc.failure(allocator, id, -32603, "Resource read failed");
+                if (body.len > self.max_tool_text_bytes) return try rpc.failure(allocator, id, -32603, "Resource output limit exceeded");
+                return try rpc.success(allocator, id, .{ .contents = .{.{ .uri = r.uri, .mimeType = r.mimeType, .text = body }} });
+            }
+            return try rpc.failure(allocator, id, -32002, "Resource not found");
+        }
+        if (mode == .legacy and std.mem.eql(u8, method, "prompts/list")) {
+            const Wire = struct { name: []const u8, description: []const u8, arguments: []const protocol.PromptArgument };
+            const list = try aa.alloc(Wire, self.prompts.len);
+            for (self.prompts, 0..) |p, i| list[i] = .{ .name = p.name, .description = p.description, .arguments = p.arguments };
+            return try rpc.success(allocator, id, .{ .prompts = list });
+        }
+        if (mode == .legacy and std.mem.eql(u8, method, "prompts/get")) {
+            const name = stringParam(req.params, "name") orelse return try rpc.failure(allocator, id, -32602, "Missing prompt name");
+            const args = req.params.?.object.get("arguments") orelse std.json.Value{ .object = .{} };
+            if (args != .object) return try rpc.failure(allocator, id, -32602, "Invalid prompt arguments");
+            var iter = args.object.iterator();
+            while (iter.next()) |entry| if (entry.value_ptr.* != .string) return try rpc.failure(allocator, id, -32602, "Prompt arguments must be strings");
+            for (self.prompts) |p| {
+                if (!std.mem.eql(u8, p.name, name)) continue;
+                for (p.arguments) |arg| if (arg.required and !args.object.contains(arg.name)) return try rpc.failure(allocator, id, -32602, "Missing required prompt argument");
+                const messages = p.get(p.context, aa, args) catch return try rpc.failure(allocator, id, -32603, "Prompt failed");
+                if (messages.len > self.max_content_items) return try rpc.failure(allocator, id, -32603, "Too many messages");
+                var remaining = self.max_tool_text_bytes;
+                for (messages) |msg| {
+                    if (msg.content.text.len > remaining) return try rpc.failure(allocator, id, -32603, "Prompt output limit exceeded");
+                    remaining -= msg.content.text.len;
+                }
+                return try rpc.success(allocator, id, .{ .description = p.description, .messages = messages });
+            }
+            return try rpc.failure(allocator, id, -32602, "Unknown prompt");
         }
         if (std.mem.eql(u8, method, "tools/list")) {
             const WireTool = struct {
@@ -110,6 +155,7 @@ pub const Server = struct {
                         .content = &[_]protocol.TextContent{.{ .text = "Tool execution failed" }},
                         .isError = true,
                     };
+                    if (result.content.len > self.max_content_items) return try rpc.failure(allocator, id, -32603, "Too many content items");
                     var remaining = self.max_tool_text_bytes;
                     for (result.content) |item| {
                         if (item.text.len > remaining)
@@ -234,4 +280,30 @@ test "tool text budget rejects oversized output" {
     var parsed = try rpc.parse(allocator, response, 4096);
     defer parsed.deinit();
     try std.testing.expectEqual(rpc.Kind.failure, parsed.envelope.kind);
+}
+
+fn stringParam(params: ?std.json.Value, key: []const u8) ?[]const u8 {
+    const p = params orelse return null;
+    if (p != .object) return null;
+    const v = p.object.get(key) orelse return null;
+    return if (v == .string and v.string.len != 0) v.string else null;
+}
+fn readExample(_: ?*anyopaque, _: std.mem.Allocator) ![]const u8 { return "resource body"; }
+fn promptExample(_: ?*anyopaque, _: std.mem.Allocator, _: std.json.Value) ![]const protocol.PromptMessage {
+    return &.{.{ .role = "user", .content = .{ .text = "prompt body" } }};
+}
+test "legacy resources and prompts dispatch" {
+    const a = std.testing.allocator;
+    const server: Server = .{ .info = .{ .name = "test", .version = "1" }, .tools = &.{}, .resources = &.{.{ .uri = "test://one", .name = "one", .read = readExample }}, .prompts = &.{.{ .name = "hello", .get = promptExample }} };
+    const cases = [_]struct { request: []const u8, expected: []const u8 }{
+        .{ .request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"resources/list\"}", .expected = "test://one" },
+        .{ .request = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/read\",\"params\":{\"uri\":\"test://one\"}}", .expected = "resource body" },
+        .{ .request = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"prompts/list\"}", .expected = "hello" },
+        .{ .request = "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"prompts/get\",\"params\":{\"name\":\"hello\"}}", .expected = "prompt body" },
+    };
+    for (cases) |c| {
+        const response = (try server.handle(a, c.request)).?;
+        defer a.free(response);
+        try std.testing.expect(std.mem.indexOf(u8, response, c.expected) != null);
+    }
 }

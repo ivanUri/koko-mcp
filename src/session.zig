@@ -21,6 +21,7 @@ pub const Session = struct {
             if (self.state == .awaiting_initialized and std.mem.eql(u8, method, "notifications/initialized")) self.state = .ready;
             return null;
         }
+        if (req.kind != .request) return server.handle(allocator, input);
         const initialize = std.mem.eql(u8, method, "initialize");
         const ping = std.mem.eql(u8, method, "ping");
         if ((initialize and self.state != .fresh) or (!initialize and !ping and self.state != .ready))
