@@ -10,9 +10,10 @@ session allocation failures could be retried as malformed input. Formatting and
 CI checks were also completed.
 
 The core test suite, all four optimization modes, STDIO smoke test, benchmark,
-and cross-compilation checks pass on the available Windows host. This remains
-an experimental MCP subset and is not assessed as a complete production MCP
-server.
+and cross-compilation checks pass on the available Windows host. SSE framing
+now handles CRLF and multiline data fields, and HTTP content negotiation covers
+JSON-only and SSE-only clients. This remains an experimental MCP subset and is
+not assessed as a complete production MCP server.
 
 ## 2. Repository state before implementation
 
@@ -67,7 +68,8 @@ Formatting had not been enforced in CI.
 The implemented subset includes JSON-RPC validation, legacy initialization,
 modern discovery, tools, resources, prompts, bounded schema validation,
 cancellation hooks, bounded NDJSON, synchronous client exchange, STDIO, HTTP
-policy checks, and one-shot SSE encoding. Full Streamable HTTP sessions,
+policy checks, JSON/SSE content negotiation, and one-shot SSE encoding/decoding
+with CRLF and multiline data support. Full Streamable HTTP sessions,
 resumable SSE, network listeners, OAuth, pagination, subscriptions, and full
 SDK conformance are not implemented.
 
@@ -110,7 +112,7 @@ concurrency limiter or callback timeout; hosts must provide those controls.
 
 ## 12. Test results
 
-- VERIFIED: 22/22 Zig tests pass in Debug; ReleaseSafe, ReleaseFast and
+- VERIFIED: 25/25 Zig tests pass in Debug; ReleaseSafe, ReleaseFast and
   ReleaseSmall test runs pass.
 - VERIFIED: build and format checks pass.
 - VERIFIED: STDIO smoke test passes.

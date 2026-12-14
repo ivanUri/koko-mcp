@@ -48,9 +48,11 @@ MIT licensed original code, independently written against public MCP/JSON-RPC sp
 `transport.serve` pumps bounded NDJSON over caller-supplied read/write callbacks.
 `client.Client` provides synchronous request correlation over a caller-supplied
 exchange. `http.handle` is a stateless modern JSON HTTP endpoint adapter with
-exact origin matching, optional authorization and one-shot SSE encoding. The
-repository also ships a real STDIO executable. Hosts still implement HTTP
-parsing, sockets, TLS, response headers, authentication and concurrency policy.
+exact origin matching, optional authorization, correct JSON/SSE content
+negotiation and one-shot SSE encoding. `sse.decodeAlloc` accepts CRLF and
+multiline `data:` fields according to the SSE wire format. The repository also
+ships a real STDIO executable. Hosts still implement HTTP parsing, sockets,
+TLS, response headers, authentication and concurrency policy.
 These adapters are experimental and not production-ready.
 
 ### STDIO executable
@@ -59,7 +61,12 @@ Run `zig build` then `zig-out/bin/koko-mcp` (append `.exe` on Windows). The exec
 
 Run `zig build bench -Doptimize=ReleaseFast` for a warmed, 100,000-request in-process ping baseline (JSON output). This measures parsing, dispatch, response encoding and allocation together; it is not a network throughput or tail-latency benchmark.
 
-The HTTP adapter can now return a single complete SSE event (`prefer_sse`), not a live or resumable stream. `client.LegacyClient` performs initialize/initialized negotiation over host callbacks. Catalog listing has a configurable item limit. Network listeners, full OAuth, asynchronous cancellation and interoperability remain outstanding.
+The HTTP adapter can return a single complete SSE event (`prefer_sse`), not a
+live or resumable stream. Clients that advertise only SSE are selected
+automatically; clients that advertise only JSON receive JSON. `client.LegacyClient`
+performs initialize/initialized negotiation over host callbacks. Catalog listing
+has a configurable item limit. Network listeners, full OAuth, asynchronous
+cancellation and interoperability remain outstanding.
 
 ### Validation
 

@@ -58,7 +58,8 @@ pub fn handle(server: *const Server, a: std.mem.Allocator, policy: Policy, req: 
     if (!eq(req.path, policy.path)) return .{ .status = 404 };
     if (!eq(req.method, "POST")) return .{ .status = 405 };
     if (!eq(req.content_type, "application/json")) return .{ .status = 415 };
-    if (!req.accept_json or !req.accept_sse) return .{ .status = 406 };
+    if (!req.accept_json and !req.accept_sse) return .{ .status = 406 };
+    if (req.prefer_sse and !req.accept_sse) return .{ .status = 406 };
     if (req.body.len > server.max_request_bytes) return .{ .status = 413 };
     var parsed = rpc.parse(a, req.body, server.max_request_bytes) catch |err| {
         if (err == error.OutOfMemory) return err;
@@ -77,7 +78,8 @@ pub fn handle(server: *const Server, a: std.mem.Allocator, policy: Policy, req: 
         return .{ .status = 400, .body = try rpc.failure(a, env.id.?, -32020, "Header mismatch") };
     if (!eq(version.?, protocol.modern_version)) return .{ .status = 400, .body = try rpc.failure(a, env.id.?, -32022, "Unsupported protocol version") };
     const body = (try server.handle(a, req.body)) orelse return .{ .status = 202 };
-    if (!req.prefer_sse) return .{ .status = 200, .body = body };
+    const use_sse = req.prefer_sse or (!req.accept_json and req.accept_sse);
+    if (!use_sse) return .{ .status = 200, .body = body };
     defer a.free(body);
     return .{ .status = 200, .content_type = "text/event-stream", .body = try @import("sse.zig").encode(a, body) };
 }
@@ -95,4 +97,23 @@ test "HTTP origin, method and metadata checks" {
     const bad = try handle(&server, a, .{}, req);
     defer bad.deinit(a);
     try std.testing.expectEqual(@as(u16, 400), bad.status);
+}
+
+test "HTTP negotiates JSON-only and SSE-only clients" {
+    const a = std.testing.allocator;
+    const server: Server = .{ .info = .{ .name = "test", .version = "1" }, .tools = &.{} };
+    const body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
+
+    const json = try handle(&server, a, .{}, .{ .body = body, .version = protocol.modern_version, .rpc_method = "tools/list", .accept_json = true, .accept_sse = false });
+    defer json.deinit(a);
+    try std.testing.expectEqual(@as(u16, 200), json.status);
+    try std.testing.expectEqualStrings("application/json", json.content_type);
+
+    const sse = try handle(&server, a, .{}, .{ .body = body, .version = protocol.modern_version, .rpc_method = "tools/list", .accept_json = false, .accept_sse = true });
+    defer sse.deinit(a);
+    try std.testing.expectEqual(@as(u16, 200), sse.status);
+    try std.testing.expectEqualStrings("text/event-stream", sse.content_type);
+    try std.testing.expect(std.mem.startsWith(u8, sse.body.?, "event: message\n"));
+
+    try std.testing.expectEqual(@as(u16, 406), (try handle(&server, a, .{}, .{ .body = body, .version = protocol.modern_version, .rpc_method = "tools/list", .accept_json = false, .accept_sse = false })).status);
 }

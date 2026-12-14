@@ -7,7 +7,8 @@
 - Modern `2026-07-28` discovery metadata, tools, cancellation hook and bounded catalogs.
 - Bounded NDJSON framing, synchronous client correlation and a real STDIO executable.
 - Stateless HTTP request policy with exact origin matching, authorization callback,
-  protocol-header correlation and one-shot JSON/SSE responses.
+  protocol-header correlation, JSON/SSE content negotiation and one-shot
+  JSON/SSE responses. SSE decoding handles CRLF and multiline data fields.
 - Explicit allocator ownership, allocation-failure regression coverage and a
   reproducible in-process benchmark.
 
