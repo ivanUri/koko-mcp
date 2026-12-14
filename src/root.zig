@@ -8,7 +8,9 @@ pub const client = @import("client.zig");
 pub const schema = @import("schema.zig");
 pub const transport = @import("transport.zig");
 pub const http = @import("http.zig");
+pub const sse = @import("sse.zig");
 test {
+    _ = @import("sse.zig");
     _ = @import("http.zig");
     _ = @import("transport.zig");
     _ = @import("schema.zig");

@@ -11,6 +11,7 @@ pub const Request = struct {
     content_type: []const u8 = "application/json",
     accept_json: bool = true,
     accept_sse: bool = true,
+    prefer_sse: bool = false,
     version: ?[]const u8 = null,
     rpc_method: ?[]const u8 = null,
     rpc_name: ?[]const u8 = null,
@@ -19,6 +20,7 @@ pub const Request = struct {
 pub const Response = struct {
     status: u16,
     body: ?[]u8 = null,
+    content_type: []const u8 = "application/json",
     pub fn deinit(self: Response, a: std.mem.Allocator) void {
         if (self.body) |b| a.free(b);
     }
@@ -69,7 +71,10 @@ pub fn handle(server: *const Server, a: std.mem.Allocator, policy: Policy, req: 
     if (version == null or !match(req.version, version) or !match(req.rpc_method, method) or !match(req.rpc_name, name))
         return .{ .status = 400, .body = try rpc.failure(a, env.id.?, -32020, "Header mismatch") };
     if (!eq(version.?, protocol.modern_version)) return .{ .status = 400, .body = try rpc.failure(a, env.id.?, -32022, "Unsupported protocol version") };
-    return .{ .status = 200, .body = try server.handle(a, req.body) };
+    const body = (try server.handle(a, req.body)) orelse return .{ .status = 202 };
+    if (!req.prefer_sse) return .{ .status = 200, .body = body };
+    defer a.free(body);
+    return .{ .status = 200, .content_type = "text/event-stream", .body = try @import("sse.zig").encode(a, body) };
 }
 test "HTTP origin, method and metadata checks" {
     const a = std.testing.allocator;

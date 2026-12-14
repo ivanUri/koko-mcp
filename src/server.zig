@@ -14,6 +14,7 @@ pub const Server = struct {
     /// Host-controlled cooperative cancellation check; callbacks may poll the same token.
     cancel_context: ?*anyopaque = null,
     is_cancelled: ?*const fn (?*anyopaque, std.json.Value) bool = null,
+    max_catalog_items: usize = 4096,
     max_content_items: usize = 4096,
     max_request_bytes: usize = 1024 * 1024,
     validate_tool_arguments: bool = false,
@@ -80,6 +81,7 @@ pub const Server = struct {
         }
         if (mode == .legacy and std.mem.eql(u8, method, "resources/list")) {
             const Wire = struct { uri: []const u8, name: []const u8, description: []const u8, mimeType: []const u8 };
+            if (self.resources.len > self.max_catalog_items) return try rpc.failure(allocator, id, -32603, "Catalog limit exceeded");
             const list = try aa.alloc(Wire, self.resources.len);
             for (self.resources, 0..) |r, i| list[i] = .{ .uri = r.uri, .name = r.name, .description = r.description, .mimeType = r.mimeType };
             return try rpc.success(allocator, id, .{ .resources = list });
@@ -96,7 +98,7 @@ pub const Server = struct {
         }
         if (mode == .legacy and std.mem.eql(u8, method, "prompts/list")) {
             const Wire = struct { name: []const u8, description: []const u8, arguments: []const protocol.PromptArgument };
-            const list = try aa.alloc(Wire, self.prompts.len);
+            if (self.prompts.len > self.max_catalog_items) return try rpc.failure(allocator, id, -32603, "Catalog limit exceeded");
             for (self.prompts, 0..) |p, i| list[i] = .{ .name = p.name, .description = p.description, .arguments = p.arguments };
             return try rpc.success(allocator, id, .{ .prompts = list });
         }
@@ -126,6 +128,7 @@ pub const Server = struct {
                 description: []const u8,
                 inputSchema: std.json.Value,
             };
+            if (self.tools.len > self.max_catalog_items) return try rpc.failure(allocator, id, -32603, "Catalog limit exceeded");
             const list = try aa.alloc(WireTool, self.tools.len);
             for (self.tools, 0..) |tool, index| {
                 list[index] = .{

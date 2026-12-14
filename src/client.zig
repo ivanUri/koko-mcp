@@ -58,3 +58,39 @@ test "client loopback call" {
     defer result.deinit();
     try std.testing.expectEqual(rpc.Kind.success, result.envelope.kind);
 }
+
+pub fn notification(a: std.mem.Allocator, method: []const u8, params: std.json.Value) ![]u8 {
+    if (method.len == 0) return error.InvalidMethod;
+    if (params == .null) return std.json.Stringify.valueAlloc(a, .{ .jsonrpc = "2.0", .method = method }, .{});
+    if (params != .object and params != .array) return error.InvalidParams;
+    return std.json.Stringify.valueAlloc(a, .{ .jsonrpc = "2.0", .method = method, .params = params }, .{});
+}
+/// Legacy client lifecycle over caller-provided exchange and notification callbacks.
+pub const LegacyClient = struct {
+    client: Client,
+    send: *const fn (?*anyopaque, []const u8) anyerror!void,
+    ready: bool = false,
+    pub fn initialize(self: *LegacyClient, a: std.mem.Allocator, info: @import("protocol.zig").Implementation) !void {
+        if (self.ready) return error.AlreadyInitialized;
+        const version = @import("protocol.zig").legacy_version;
+        const raw = try std.json.Stringify.valueAlloc(a, .{ .protocolVersion = version, .capabilities = .{}, .clientInfo = info }, .{});
+        defer a.free(raw);
+        const params = try std.json.parseFromSlice(std.json.Value, a, raw, .{});
+        defer params.deinit();
+        var reply = try self.client.call(a, "initialize", params.value);
+        defer reply.deinit();
+        if (reply.envelope.kind != .success) return error.InitializeFailed;
+        const result = reply.envelope.result orelse return error.InitializeFailed;
+        if (result != .object) return error.InitializeFailed;
+        const negotiated = result.object.get("protocolVersion") orelse return error.InitializeFailed;
+        if (negotiated != .string or !std.mem.eql(u8, negotiated.string, version)) return error.UnsupportedVersion;
+        const msg = try notification(a, "notifications/initialized", .null);
+        defer a.free(msg);
+        try self.send(self.client.context, msg);
+        self.ready = true;
+    }
+    pub fn call(self: *LegacyClient, a: std.mem.Allocator, method: []const u8, params: std.json.Value) !rpc.Parsed {
+        if (!self.ready) return error.NotInitialized;
+        return self.client.call(a, method, params);
+    }
+};
