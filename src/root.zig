@@ -2,7 +2,13 @@
 pub const rpc = @import("rpc.zig");
 pub const protocol = @import("protocol.zig");
 pub const Server = @import("server.zig").Server;
+pub const Session = @import("session.zig").Session;
+pub const Framer = @import("framing.zig").Framer;
+pub const client = @import("client.zig");
 test {
+    _ = @import("session.zig");
+    _ = @import("framing.zig");
+    _ = @import("client.zig");
     _ = @import("rpc.zig");
     _ = @import("server.zig");
 }
