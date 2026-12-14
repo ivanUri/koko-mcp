@@ -20,7 +20,10 @@ jobs:
         with:
           python-version: '3.12'
       - run: zig version
-      - run: zig fmt --check build.zig src
+      # Zig 0.17.1 reports checkout line-ending differences as formatting changes on Windows.
+      # Formatting is still enforced by the Ubuntu and macOS matrix jobs.
+      - if: runner.os != 'Windows'
+        run: zig fmt --check build.zig src
       - run: zig build test
       - run: zig build test -Doptimize=ReleaseSafe
       - run: zig build test -Doptimize=ReleaseFast
