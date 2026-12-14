@@ -1,0 +1,38 @@
+# koko-mcp
+
+Experimental, dependency-free (outside Zig std), transport-independent **Model Context Protocol** primitives for Zig.
+
+This is a new, independently written Zig implementation. It is **not** a copy of `koko-core/src/protocols/mcp`; browser operations, V8, HTTP transports, networking, and Koko-specific tools remain in Koko Core.
+
+## Protocol compatibility
+
+- JSON-RPC 2.0 single-message parsing, validation, serialization, and errors.
+- MCP `2025-11-25` **legacy message subset**: `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`.
+- MCP `2026-07-28` **stateless subset**: `server/discover`, `tools/list`, `tools/call`, with per-request protocol metadata, resultType, cache hints, and server identity.
+- A simple, **transport-neutral** tool dispatch engine with caller-owned callbacks and fixed tool catalog.
+
+**Not a full MCP implementation.** This version does not provide STDIO/Streamable HTTP transports, HTTP authentication, JSON Schema validation, sessions, resource/prompt handlers, cancellation, multi-round-trip requests, subscriptions or full cross-SDK conformance. The legacy initialization helper is stateless and does not itself enforce an initialized connection; a legacy transport integration must enforce lifecycle.
+
+## Build
+
+Target **Zig 0.17.1**.
+
+```sh
+zig build test
+zig build test -Doptimize=ReleaseFast
+```
+
+Add the package to `build.zig.zon` and import `@import("mcp")`. See `examples/README.md` and `docs/ROADMAP.md`.
+
+## Security
+
+`Server.handle` enforces a configurable maximum JSON request size. The caller MUST independently bound transport line sizes, concurrent requests, callback execution time, permissions, and tool-output size. Tool argument `inputSchema` is discovery metadata only; callbacks must validate and authorize their inputs.
+
+Never run untrusted MCP tools without appropriate sandboxing and authorization.
+
+## Source & licensing
+
+MIT licensed original code, independently written against public MCP/JSON-RPC specifications. See `NOTICE.md`.
+
+- [MCP 2026-07-28 specification](https://modelcontextprotocol.io/specification/2026-07-28)
+- [MCP 2025-11-25 specification](https://modelcontextprotocol.io/specification/2025-11-25)
