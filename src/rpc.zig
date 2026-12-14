@@ -196,10 +196,14 @@ pub fn success(allocator: std.mem.Allocator, id: std.json.Value, result: anytype
 }
 
 pub fn failure(allocator: std.mem.Allocator, id: std.json.Value, code: i64, message: []const u8) ![]u8 {
+    return failureWithData(allocator, id, code, message, null);
+}
+
+pub fn failureWithData(allocator: std.mem.Allocator, id: std.json.Value, code: i64, message: []const u8, data: anytype) ![]u8 {
     return std.json.Stringify.valueAlloc(allocator, .{
         .jsonrpc = "2.0",
         .id = id,
-        .@"error" = .{ .code = code, .message = message },
+        .@"error" = .{ .code = code, .message = message, .data = data },
     }, .{});
 }
 

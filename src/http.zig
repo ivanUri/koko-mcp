@@ -103,7 +103,7 @@ pub fn handle(server: *const Server, a: std.mem.Allocator, policy: Policy, req: 
     const name = if (eq(method, "tools/call") or eq(method, "prompts/get")) field(params, "name") else if (eq(method, "resources/read")) field(params, "uri") else null;
     if (version == null or !match(req.version, version) or !match(req.rpc_method, method) or !match(req.rpc_name, name))
         return .{ .status = 400, .body = try rpc.failure(a, env.id.?, -32020, "Header mismatch") };
-    if (!eq(version.?, protocol.modern_version)) return .{ .status = 400, .body = try rpc.failure(a, env.id.?, -32022, "Unsupported protocol version") };
+    if (!eq(version.?, protocol.modern_version)) return .{ .status = 400, .body = try rpc.failureWithData(a, env.id.?, -32022, "Unsupported protocol version", .{ .supported = [_][]const u8{protocol.modern_version}, .requested = version.? }) };
     const body = (try server.handleParsed(a, workspace, env)) orelse return .{ .status = 202 };
     const use_sse = req.prefer_sse or (!req.accept_json and req.accept_sse);
     if (!use_sse) return .{ .status = 200, .body = body };

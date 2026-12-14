@@ -221,6 +221,13 @@ resumable event behavior and external interoperability validation.
 
 ## 19. Final commit and CI status
 
+### Follow-up hardening on main (2026-12-15)
+
+Unsupported protocol-version responses now include `data.supported` and
+`data.requested` so a dual-era client can choose a compatible revision without
+guessing. The server and HTTP adapter share this bounded error shape and the
+server test parses the returned metadata.
+
 - Implementation commit: `61d7618f03b29f50ce7981dfdfb252c1e3b34259`.
 - Local branch at report creation: `main`, one commit ahead of `origin/main`.
 - GitHub Actions: not yet run for this commit; CI status is **unknown**, not

@@ -6,6 +6,28 @@ const protocol = @import("protocol.zig");
 
 const Mode = enum { legacy, modern };
 
+fn supportedVersionError(allocator: std.mem.Allocator, id: std.json.Value, requested: []const u8) ![]u8 {
+    return rpc.failureWithData(allocator, id, protocol.ErrorCode.unsupported_protocol_version, "Unsupported protocol version", .{
+        .supported = [_][]const u8{ protocol.modern_version, protocol.legacy_version },
+        .requested = requested,
+    });
+}
+
+fn requestedVersion(params: ?std.json.Value) []const u8 {
+    const value = params orelse return "";
+    const object = switch (value) {
+        .object => |v| v,
+        else => return "",
+    };
+    const metadata = object.get("_meta") orelse return "";
+    const metadata_object = switch (metadata) {
+        .object => |v| v,
+        else => return "",
+    };
+    const version = metadata_object.get("io.modelcontextprotocol/protocolVersion") orelse return "";
+    return if (version == .string) version.string else "";
+}
+
 pub const Server = struct {
     info: protocol.Implementation,
     tools: []const protocol.Tool,
@@ -76,10 +98,11 @@ pub const Server = struct {
         }
         if (std.mem.eql(u8, method, "server/discover")) {
             const discovery_mode = detectMode(req.params) catch |err| {
-                return try rpc.failure(allocator, id, if (err == error.UnsupportedProtocolVersion) protocol.ErrorCode.unsupported_protocol_version else protocol.ErrorCode.invalid_params, "Invalid discovery metadata");
+                if (err == error.UnsupportedProtocolVersion) return try supportedVersionError(allocator, id, requestedVersion(req.params));
+                return try rpc.failure(allocator, id, protocol.ErrorCode.invalid_params, "Invalid discovery metadata");
             };
             if (discovery_mode == .legacy and req.params != null) {
-                return try rpc.failure(allocator, id, protocol.ErrorCode.unsupported_protocol_version, "Unsupported protocol version");
+                return try supportedVersionError(allocator, id, requestedVersion(req.params));
             }
             return try rpc.success(allocator, id, .{
                 .resultType = "complete",
@@ -98,7 +121,7 @@ pub const Server = struct {
             };
             const version = p.get("protocolVersion") orelse return try rpc.failure(allocator, id, protocol.ErrorCode.invalid_params, "Missing protocolVersion");
             if (version != .string or !std.mem.eql(u8, version.string, protocol.legacy_version))
-                return try rpc.failure(allocator, id, protocol.ErrorCode.unsupported_protocol_version, "Unsupported protocol version");
+                return try supportedVersionError(allocator, id, if (version == .string) version.string else "");
             return try rpc.success(allocator, id, .{
                 .protocolVersion = protocol.legacy_version,
                 .capabilities = .{ .tools = .{}, .resources = .{}, .prompts = .{} },
@@ -107,7 +130,8 @@ pub const Server = struct {
         }
 
         const mode = detectMode(req.params) catch |err| {
-            return try rpc.failure(allocator, id, if (err == error.UnsupportedProtocolVersion) protocol.ErrorCode.unsupported_protocol_version else protocol.ErrorCode.invalid_params, if (err == error.UnsupportedProtocolVersion) "Unsupported protocol version" else "Invalid MCP request metadata");
+            if (err == error.UnsupportedProtocolVersion) return try supportedVersionError(allocator, id, requestedVersion(req.params));
+            return try rpc.failure(allocator, id, protocol.ErrorCode.invalid_params, "Invalid MCP request metadata");
         };
 
         if (std.mem.eql(u8, method, "ping") and mode == .legacy) {
@@ -374,6 +398,12 @@ test "notifications have no response; wrong protocol is rejected" {
     const result = (try server.handle(allocator, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2099-01-01\"}}}")).?;
     defer allocator.free(result);
     try std.testing.expect(std.mem.indexOf(u8, result, "-32022") != null);
+    var parsed = try rpc.parse(allocator, result, 4096);
+    defer parsed.deinit();
+    const data = parsed.envelope.fault.?.data.?;
+    try std.testing.expect(data == .object);
+    try std.testing.expect(data.object.get("supported") != null);
+    try std.testing.expectEqualStrings("2099-01-01", data.object.get("requested").?.string);
 }
 
 test "discovery rejects unsupported version and malformed metadata" {
