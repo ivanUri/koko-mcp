@@ -37,6 +37,7 @@ fn validId(value: std.json.Value, allow_null: bool) bool {
 
 pub fn parse(allocator: std.mem.Allocator, bytes: []const u8, max_bytes: usize) !Parsed {
     if (bytes.len > max_bytes) return error.MessageTooLarge;
+    if (hasDuplicateTopLevelKey(bytes)) return error.InvalidEnvelope;
     // Bound structural nesting before the allocating parser. Strings are skipped.
     var depth: usize = 0;
     var quoted = false;
@@ -123,6 +124,68 @@ pub fn parse(allocator: std.mem.Allocator, bytes: []const u8, max_bytes: usize) 
     return .{ .document = parsed, .envelope = envelope };
 }
 
+fn hasDuplicateTopLevelKey(bytes: []const u8) bool {
+    var i: usize = 0;
+    while (i < bytes.len and std.ascii.isWhitespace(bytes[i])) : (i += 1) {}
+    if (i == bytes.len or bytes[i] != '{') return false;
+    i += 1;
+    var depth: usize = 1;
+    var expecting_key = true;
+    var keys: [64][]const u8 = undefined;
+    var key_count: usize = 0;
+    while (i < bytes.len and depth != 0) {
+        while (i < bytes.len and std.ascii.isWhitespace(bytes[i])) : (i += 1) {}
+        if (i >= bytes.len) break;
+        if (depth == 1 and expecting_key) {
+            if (bytes[i] == '}') break;
+            if (bytes[i] != '"') return false;
+            const end = stringEnd(bytes, i) orelse return false;
+            const key = bytes[i + 1 .. end - 1];
+            for (keys[0..key_count]) |previous| if (std.mem.eql(u8, previous, key)) return true;
+            if (key_count == keys.len) return true;
+            keys[key_count] = key;
+            key_count += 1;
+            expecting_key = false;
+            i = end;
+            continue;
+        }
+        switch (bytes[i]) {
+            '"' => i = stringEnd(bytes, i) orelse return false,
+            '{', '[' => {
+                depth += 1;
+                i += 1;
+            },
+            '}', ']' => {
+                depth -= 1;
+                i += 1;
+            },
+            ',' => {
+                if (depth == 1) expecting_key = true;
+                i += 1;
+            },
+            else => i += 1,
+        }
+    }
+    return false;
+}
+
+fn stringEnd(bytes: []const u8, start: usize) ?usize {
+    var i = start + 1;
+    var escaped = false;
+    while (i < bytes.len) : (i += 1) {
+        if (escaped) {
+            escaped = false;
+            continue;
+        }
+        if (bytes[i] == '\\') {
+            escaped = true;
+        } else if (bytes[i] == '"') {
+            return i + 1;
+        }
+    }
+    return null;
+}
+
 pub fn success(allocator: std.mem.Allocator, id: std.json.Value, result: anytype) ![]u8 {
     return std.json.Stringify.valueAlloc(allocator, .{
         .jsonrpc = "2.0",
@@ -169,6 +232,7 @@ test "reject invalid JSON-RPC envelopes" {
         try std.testing.expectError(error.InvalidEnvelope, parse(allocator, line, 1024));
     }
     try std.testing.expectError(error.MessageTooLarge, parse(allocator, "{}", 1));
+    try std.testing.expectError(error.InvalidEnvelope, parse(allocator, "{\"jsonrpc\":\"2.0\",\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}", 1024));
 }
 
 test "roundtrip result and error encoding" {

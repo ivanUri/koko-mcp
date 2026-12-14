@@ -61,7 +61,10 @@ pub fn handle(server: *const Server, a: std.mem.Allocator, policy: Policy, req: 
     if (!req.accept_json and !req.accept_sse) return .{ .status = 406 };
     if (req.prefer_sse and !req.accept_sse) return .{ .status = 406 };
     if (req.body.len > server.max_request_bytes) return .{ .status = 413 };
-    var parsed = rpc.parse(a, req.body, server.max_request_bytes) catch |err| {
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const workspace = arena.allocator();
+    var parsed = rpc.parse(workspace, req.body, server.max_request_bytes) catch |err| {
         if (err == error.OutOfMemory) return err;
         return .{ .status = 400, .body = try rpc.failure(a, .null, -32600, "Invalid request") };
     };
@@ -77,7 +80,7 @@ pub fn handle(server: *const Server, a: std.mem.Allocator, policy: Policy, req: 
     if (version == null or !match(req.version, version) or !match(req.rpc_method, method) or !match(req.rpc_name, name))
         return .{ .status = 400, .body = try rpc.failure(a, env.id.?, -32020, "Header mismatch") };
     if (!eq(version.?, protocol.modern_version)) return .{ .status = 400, .body = try rpc.failure(a, env.id.?, -32022, "Unsupported protocol version") };
-    const body = (try server.handle(a, req.body)) orelse return .{ .status = 202 };
+    const body = (try server.handleParsed(a, workspace, env)) orelse return .{ .status = 202 };
     const use_sse = req.prefer_sse or (!req.accept_json and req.accept_sse);
     if (!use_sse) return .{ .status = 200, .body = body };
     defer a.free(body);

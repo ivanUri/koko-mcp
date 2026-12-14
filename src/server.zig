@@ -26,15 +26,20 @@ pub const Server = struct {
         var arena = std.heap.ArenaAllocator.init(allocator);
         defer arena.deinit();
         const aa = arena.allocator();
-
         var parsed = rpc.parse(aa, input, self.max_request_bytes) catch |err| {
             if (err == error.OutOfMemory) return err;
             const invalid = err == error.InvalidEnvelope or err == error.MessageTooLarge or err == error.MessageTooDeep;
             return try rpc.failure(allocator, .null, if (invalid) protocol.ErrorCode.invalid_request else protocol.ErrorCode.parse_error, if (invalid) "Invalid request" else "Parse error");
         };
         defer parsed.deinit();
+        return self.handleParsed(allocator, aa, parsed.envelope);
+    }
 
-        const req = parsed.envelope;
+    /// Dispatches an already parsed envelope. The workspace allocator is used
+    /// for callback/catalog temporaries and may be an arena; response bytes are
+    /// always allocated from allocator. HTTP adapters can therefore validate
+    /// the envelope once and dispatch it without reparsing the request body.
+    pub fn handleParsed(self: *const Server, allocator: std.mem.Allocator, workspace: std.mem.Allocator, req: rpc.Envelope) !?[]u8 {
         if (req.kind == .notification) return null;
         if (req.kind != .request) return try rpc.failure(allocator, .null, protocol.ErrorCode.invalid_request, "Expected request");
 
@@ -86,7 +91,7 @@ pub const Server = struct {
         if (mode == .legacy and std.mem.eql(u8, method, "resources/list")) {
             const Wire = struct { uri: []const u8, name: []const u8, description: []const u8, mimeType: []const u8 };
             if (self.resources.len > self.max_catalog_items) return try rpc.failure(allocator, id, -32603, "Catalog limit exceeded");
-            const list = try aa.alloc(Wire, self.resources.len);
+            const list = try workspace.alloc(Wire, self.resources.len);
             for (self.resources, 0..) |r, i| list[i] = .{ .uri = r.uri, .name = r.name, .description = r.description, .mimeType = r.mimeType };
             return try rpc.success(allocator, id, .{ .resources = list });
         }
@@ -94,7 +99,7 @@ pub const Server = struct {
             const uri = stringParam(req.params, "uri") orelse return try rpc.failure(allocator, id, -32602, "Missing resource URI");
             for (self.resources) |r| {
                 if (!std.mem.eql(u8, r.uri, uri)) continue;
-                const body = r.read(r.context, aa) catch return try rpc.failure(allocator, id, -32603, "Resource read failed");
+                const body = r.read(r.context, workspace) catch return try rpc.failure(allocator, id, -32603, "Resource read failed");
                 if (body.len > self.max_tool_text_bytes) return try rpc.failure(allocator, id, -32603, "Resource output limit exceeded");
                 return try rpc.success(allocator, id, .{ .contents = .{.{ .uri = r.uri, .mimeType = r.mimeType, .text = body }} });
             }
@@ -103,7 +108,7 @@ pub const Server = struct {
         if (mode == .legacy and std.mem.eql(u8, method, "prompts/list")) {
             const Wire = struct { name: []const u8, description: []const u8, arguments: []const protocol.PromptArgument };
             if (self.prompts.len > self.max_catalog_items) return try rpc.failure(allocator, id, -32603, "Catalog limit exceeded");
-            const list = try aa.alloc(Wire, self.prompts.len);
+            const list = try workspace.alloc(Wire, self.prompts.len);
             for (self.prompts, 0..) |p, i| list[i] = .{ .name = p.name, .description = p.description, .arguments = p.arguments };
             return try rpc.success(allocator, id, .{ .prompts = list });
         }
@@ -116,7 +121,7 @@ pub const Server = struct {
             for (self.prompts) |p| {
                 if (!std.mem.eql(u8, p.name, name)) continue;
                 for (p.arguments) |arg| if (arg.required and !args.object.contains(arg.name)) return try rpc.failure(allocator, id, -32602, "Missing required prompt argument");
-                const messages = p.get(p.context, aa, args) catch return try rpc.failure(allocator, id, -32603, "Prompt failed");
+                const messages = p.get(p.context, workspace, args) catch return try rpc.failure(allocator, id, -32603, "Prompt failed");
                 if (messages.len > self.max_content_items) return try rpc.failure(allocator, id, -32603, "Too many messages");
                 var remaining = self.max_tool_text_bytes;
                 for (messages) |msg| {
@@ -134,7 +139,7 @@ pub const Server = struct {
                 inputSchema: std.json.Value,
             };
             if (self.tools.len > self.max_catalog_items) return try rpc.failure(allocator, id, -32603, "Catalog limit exceeded");
-            const list = try aa.alloc(WireTool, self.tools.len);
+            const list = try workspace.alloc(WireTool, self.tools.len);
             for (self.tools, 0..) |tool, index| {
                 list[index] = .{
                     .name = tool.name,
@@ -168,7 +173,7 @@ pub const Server = struct {
                 if (std.mem.eql(u8, name.string, tool.name)) {
                     if (self.validate_tool_arguments and !@import("schema.zig").validate(tool.input_schema, arguments))
                         return try rpc.failure(allocator, id, protocol.ErrorCode.invalid_params, "Tool arguments failed schema validation");
-                    const result = tool.call(tool.context, aa, arguments) catch protocol.ToolResult{
+                    const result = tool.call(tool.context, workspace, arguments) catch protocol.ToolResult{
                         .content = &[_]protocol.TextContent{.{ .text = "Tool execution failed" }},
                         .isError = true,
                     };
