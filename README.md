@@ -9,15 +9,16 @@ This is a new, independently written Zig implementation. It is **not** a copy of
 ## Protocol compatibility
 
 - JSON-RPC 2.0 single-message parsing, validation, serialization, and errors.
-- MCP `2025-11-25` **legacy message subset**: `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`.
-- MCP `2026-07-28` **stateless subset**: `server/discover`, `tools/list`, `tools/call`, with per-request protocol metadata, resultType, cache hints, and server identity.
-- A simple, **transport-neutral** tool dispatch engine with caller-owned callbacks and fixed tool catalog.
+- MCP `2025-11-25` lifecycle: initialization, tools, resources, resource templates, prompts and pagination.
+- MCP `2026-07-28` stateless dispatch: discovery, tools, resources, prompts, pagination, cache hints and server identity.
+- Rich text/image/audio/resource content, tool annotations, structured output metadata, bounded schemas and caller-owned registries.
 
-**Not a full MCP implementation.** The current release includes bounded STDIO
-NDJSON, legacy sessions, resources, prompts, schema validation, cancellation
-hooks and one-shot JSON/SSE HTTP responses. Full Streamable HTTP sessions,
-resumable SSE, network listeners, OAuth, subscriptions, pagination and complete
-SDK conformance remain outside the current scope.
+**Not a full MCP implementation.** The library includes bounded STDIO NDJSON,
+legacy sessions, stateless HTTP policy, one-shot JSON/SSE responses, incremental
+SSE decoding, cooperative cancellation hooks and optional authorization
+callbacks. Full network listeners, TLS, OAuth, resumable event retention,
+subscriptions, asynchronous execution and complete SDK conformance remain
+outside the current scope.
 
 ## Build
 
@@ -32,7 +33,11 @@ Add the package to `build.zig.zon` and import `@import("mcp")`. See `examples/RE
 
 ## Security
 
-`Server.handle` enforces a configurable maximum JSON request size. The caller MUST independently bound transport line sizes, concurrent requests, callback execution time, permissions, and tool-output size. Tool argument `inputSchema` is discovery metadata only; callbacks must validate and authorize their inputs.
+`Server.handle` enforces a configurable maximum JSON request size and can
+validate tool arguments against the supported schema vocabulary. The caller
+MUST independently bound transport line sizes, concurrent requests, callback
+execution time, permissions, and tool-output size. Schema validation is not
+authorization; use the server authorization callbacks for host policy.
 
 Never run untrusted MCP tools without appropriate sandboxing and authorization.
 
@@ -48,10 +53,11 @@ MIT licensed original code, independently written against public MCP/JSON-RPC sp
 `transport.serve` pumps bounded NDJSON over caller-supplied read/write callbacks.
 `client.Client` provides synchronous request correlation over a caller-supplied
 exchange. `http.handle` is a stateless modern JSON HTTP endpoint adapter with
-exact origin matching, optional authorization, correct JSON/SSE content
+exact origin/host matching, optional authorization, correct JSON/SSE content
 negotiation and one-shot SSE encoding. It validates the JSON-RPC envelope once
-and dispatches that parsed envelope through `Server.handleParsed`. `sse.decodeAlloc` accepts CRLF and
-multiline `data:` fields according to the SSE wire format. The repository also
+and dispatches that parsed envelope through `Server.handleParsed`. `sse.decodeAlloc`
+accepts CRLF and multiline `data:` fields; `sse.Decoder` handles partial chunks
+and event IDs. The repository also
 ships a real STDIO executable. Hosts still implement HTTP parsing, sockets,
 TLS, response headers, authentication and concurrency policy.
 These adapters are experimental and not production-ready.

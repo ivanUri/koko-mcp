@@ -19,7 +19,7 @@ pub fn serve(server: *const Server, allocator: std.mem.Allocator, stream: Stream
         const n = try stream.read(stream.context, &chunk);
         if (n > chunk.len) return error.InvalidRead;
         if (n == 0) {
-            if (framer.used != 0 or framer.discarding) return error.TruncatedFrame;
+            try framer.finish();
             return;
         }
         for (chunk[0..n]) |byte| {

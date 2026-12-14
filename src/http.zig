@@ -7,11 +7,13 @@ pub const Request = struct {
     method: []const u8 = "POST",
     path: []const u8 = "/mcp",
     origin: ?[]const u8 = null,
+    host: ?[]const u8 = null,
     authorization: ?[]const u8 = null,
     content_type: []const u8 = "application/json",
     accept_json: bool = true,
     accept_sse: bool = true,
     prefer_sse: bool = false,
+    last_event_id: ?[]const u8 = null,
     version: ?[]const u8 = null,
     rpc_method: ?[]const u8 = null,
     rpc_name: ?[]const u8 = null,
@@ -28,6 +30,9 @@ pub const Response = struct {
 pub const Policy = struct {
     path: []const u8 = "/mcp",
     origins: []const []const u8 = &.{},
+    hosts: []const []const u8 = &.{},
+    max_authorization_bytes: usize = 16 * 1024,
+    allow_get_stream: bool = true,
     context: ?*anyopaque = null,
     authorize: ?*const fn (?*anyopaque, ?[]const u8) bool = null,
 };
@@ -52,12 +57,31 @@ pub fn handle(server: *const Server, a: std.mem.Allocator, policy: Policy, req: 
         };
         if (!allowed) return .{ .status = 403 };
     }
+    if (req.host) |host| {
+        if (policy.hosts.len != 0) {
+            var allowed = false;
+            for (policy.hosts) |candidate| if (eq(host, candidate)) {
+                allowed = true;
+                break;
+            };
+            if (!allowed) return .{ .status = 421 };
+        }
+    }
+    if (req.authorization) |authorization| if (authorization.len > policy.max_authorization_bytes) return .{ .status = 431 };
     if (policy.authorize) |auth| {
         if (!auth(policy.context, req.authorization)) return .{ .status = 401 };
     }
     if (!eq(req.path, policy.path)) return .{ .status = 404 };
+    if (eq(req.method, "GET")) {
+        if (!policy.allow_get_stream or !req.accept_sse) return .{ .status = 406 };
+        // A host can replace this initial heartbeat with a live event pump.
+        // Returning a valid event stream keeps transport policy separate from
+        // connection ownership and prevents a request from hanging forever.
+        const heartbeat = try a.dupe(u8, ": connected\n\n");
+        return .{ .status = 200, .content_type = "text/event-stream", .body = heartbeat };
+    }
     if (!eq(req.method, "POST")) return .{ .status = 405 };
-    if (!eq(req.content_type, "application/json")) return .{ .status = 415 };
+    if (!isJsonContentType(req.content_type)) return .{ .status = 415 };
     if (!req.accept_json and !req.accept_sse) return .{ .status = 406 };
     if (req.prefer_sse and !req.accept_sse) return .{ .status = 406 };
     if (req.body.len > server.max_request_bytes) return .{ .status = 413 };
@@ -85,6 +109,10 @@ pub fn handle(server: *const Server, a: std.mem.Allocator, policy: Policy, req: 
     if (!use_sse) return .{ .status = 200, .body = body };
     defer a.free(body);
     return .{ .status = 200, .content_type = "text/event-stream", .body = try @import("sse.zig").encode(a, body) };
+}
+fn isJsonContentType(value: []const u8) bool {
+    const end = std.mem.indexOfScalar(u8, value, ';') orelse value.len;
+    return eq(std.mem.trim(u8, value[0..end], " \t"), "application/json") or eq(std.mem.trim(u8, value[0..end], " \t"), "application/json-rpc");
 }
 test "HTTP origin, method and metadata checks" {
     const a = std.testing.allocator;

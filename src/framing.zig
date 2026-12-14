@@ -25,6 +25,23 @@ pub const Framer = struct {
         self.used += 1;
         return .pending;
     }
+
+    /// Feed a read chunk without requiring transports to perform a byte-sized
+    /// read. The callback must consume a line before the next byte is pushed;
+    /// line slices remain borrowed from `buffer` until then.
+    pub fn pushChunk(self: *Framer, bytes: []const u8, context: ?*anyopaque, callback: *const fn (?*anyopaque, Event) anyerror!void) !void {
+        for (bytes) |byte| {
+            const event = self.push(byte);
+            switch (event) {
+                .pending => {},
+                else => try callback(context, event),
+            }
+        }
+    }
+
+    pub fn finish(self: *const Framer) !void {
+        if (self.used != 0 or self.discarding) return error.TruncatedFrame;
+    }
 };
 test "bounded framing recovers after oversized line" {
     var buf: [2]u8 = undefined;

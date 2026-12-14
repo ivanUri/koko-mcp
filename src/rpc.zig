@@ -37,6 +37,7 @@ fn validId(value: std.json.Value, allow_null: bool) bool {
 
 pub fn parse(allocator: std.mem.Allocator, bytes: []const u8, max_bytes: usize) !Parsed {
     if (bytes.len > max_bytes) return error.MessageTooLarge;
+    if (!std.unicode.utf8ValidateSlice(bytes)) return error.InvalidEnvelope;
     if (hasDuplicateTopLevelKey(bytes)) return error.InvalidEnvelope;
     // Bound structural nesting before the allocating parser. Strings are skipped.
     var depth: usize = 0;

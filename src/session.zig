@@ -12,7 +12,10 @@ pub const Session = struct {
 
     pub fn handle(self: *Session, server: *const Server, allocator: std.mem.Allocator, input: []const u8) !?[]u8 {
         if (self.state == .closed) return error.SessionClosed;
-        var parsed = rpc.parse(allocator, input, server.max_request_bytes) catch |err| {
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        const workspace = arena.allocator();
+        var parsed = rpc.parse(workspace, input, server.max_request_bytes) catch |err| {
             if (err == error.OutOfMemory) return err;
             return server.handle(allocator, input);
         };
@@ -28,7 +31,10 @@ pub const Session = struct {
         const ping = std.mem.eql(u8, method, "ping");
         if ((initialize and self.state != .fresh) or (!initialize and !ping and self.state != .ready))
             return try rpc.failure(allocator, req.id.?, -32600, "Invalid session lifecycle");
-        const response = try server.handle(allocator, input);
+        // The envelope is already validated and owns its document through the
+        // duration of this call; dispatch it directly to avoid a second JSON
+        // parse on every STDIO/session request.
+        const response = try server.handleParsed(allocator, workspace, req);
         if (initialize) {
             if (response) |bytes| {
                 errdefer allocator.free(bytes);

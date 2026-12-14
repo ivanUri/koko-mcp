@@ -10,15 +10,41 @@ pub const Server = struct {
     info: protocol.Implementation,
     tools: []const protocol.Tool,
     resources: []const protocol.Resource = &.{},
+    resource_templates: []const protocol.ResourceTemplate = &.{},
     prompts: []const protocol.Prompt = &.{},
     /// Host-controlled cooperative cancellation check; callbacks may poll the same token.
     cancel_context: ?*anyopaque = null,
     is_cancelled: ?*const fn (?*anyopaque, std.json.Value) bool = null,
+    authorization_context: ?*anyopaque = null,
+    authorize_tool: ?*const fn (?*anyopaque, []const u8, std.json.Value) bool = null,
+    authorize_resource: ?*const fn (?*anyopaque, []const u8) bool = null,
     max_catalog_items: usize = 4096,
+    /// Zero means return the complete catalog when it fits max_catalog_items.
+    /// Larger catalogs are always paginated with an opaque cursor.
+    catalog_page_size: usize = 0,
     max_content_items: usize = 4096,
     max_request_bytes: usize = 1024 * 1024,
     validate_tool_arguments: bool = false,
     max_tool_text_bytes: usize = 1024 * 1024,
+
+    /// Validate caller-owned catalog metadata before publishing a server. The
+    /// hot dispatch path remains a simple linear scan for small immutable
+    /// catalogs; large applications can use protocol.Registry and publish its
+    /// slices after this check.
+    pub fn validateCatalog(self: *const Server) !void {
+        for (self.tools, 0..) |tool, i| {
+            if (tool.name.len == 0) return error.InvalidName;
+            for (self.tools[i + 1 ..]) |other| if (std.mem.eql(u8, tool.name, other.name)) return error.DuplicateName;
+        }
+        for (self.resources, 0..) |resource, i| {
+            if (resource.uri.len == 0) return error.InvalidUri;
+            for (self.resources[i + 1 ..]) |other| if (std.mem.eql(u8, resource.uri, other.uri)) return error.DuplicateName;
+        }
+        for (self.prompts, 0..) |prompt, i| {
+            if (prompt.name.len == 0) return error.InvalidName;
+            for (self.prompts[i + 1 ..]) |other| if (std.mem.eql(u8, prompt.name, other.name)) return error.DuplicateName;
+        }
+    }
 
     /// Returns allocator-owned JSON response, or null for notifications.
     /// Caller must free the returned bytes. One call handles one message.
@@ -58,7 +84,7 @@ pub const Server = struct {
             return try rpc.success(allocator, id, .{
                 .resultType = "complete",
                 .supportedVersions = [_][]const u8{protocol.modern_version},
-                .capabilities = .{ .tools = .{} },
+                .capabilities = .{ .tools = .{}, .resources = .{}, .prompts = .{} },
                 .ttlMs = @as(u64, 60_000),
                 .cacheScope = "public",
                 ._meta = self.serverMeta(),
@@ -88,31 +114,68 @@ pub const Server = struct {
             const EmptyResult = struct {};
             return try rpc.success(allocator, id, EmptyResult{});
         }
-        if (mode == .legacy and std.mem.eql(u8, method, "resources/list")) {
+        if (std.mem.eql(u8, method, "resources/list")) {
             const Wire = struct { uri: []const u8, name: []const u8, description: []const u8, mimeType: []const u8 };
-            if (self.resources.len > self.max_catalog_items) return try rpc.failure(allocator, id, -32603, "Catalog limit exceeded");
-            const list = try workspace.alloc(Wire, self.resources.len);
-            for (self.resources, 0..) |r, i| list[i] = .{ .uri = r.uri, .name = r.name, .description = r.description, .mimeType = r.mimeType };
+            const start = catalogStart(req.params, self.resources.len) catch return try rpc.failure(allocator, id, protocol.ErrorCode.invalid_params, "Invalid cursor");
+            const page = pageLength(self.resources.len - start, self.max_catalog_items, self.catalog_page_size);
+            const list = try workspace.alloc(Wire, page);
+            for (self.resources[start .. start + page], 0..) |r, i| list[i] = .{ .uri = r.uri, .name = r.name, .description = r.description, .mimeType = r.mimeType };
+            if (start + page < self.resources.len) {
+                const next = try protocol.encodeCursor(workspace, start + page);
+                if (mode == .modern) return try rpc.success(allocator, id, .{ .resultType = "complete", .resources = list, .nextCursor = next, .ttlMs = @as(u64, 60_000), .cacheScope = "public", ._meta = self.serverMeta() });
+                return try rpc.success(allocator, id, .{ .resources = list, .nextCursor = next });
+            }
+            if (mode == .modern) return try rpc.success(allocator, id, .{ .resultType = "complete", .resources = list, .ttlMs = @as(u64, 60_000), .cacheScope = "public", ._meta = self.serverMeta() });
             return try rpc.success(allocator, id, .{ .resources = list });
         }
-        if (mode == .legacy and std.mem.eql(u8, method, "resources/read")) {
+        if (std.mem.eql(u8, method, "resources/templates/list")) {
+            const Wire = struct { uriTemplate: []const u8, name: []const u8, description: []const u8, mimeType: []const u8 };
+            const start = catalogStart(req.params, self.resource_templates.len) catch return try rpc.failure(allocator, id, protocol.ErrorCode.invalid_params, "Invalid cursor");
+            const page = pageLength(self.resource_templates.len - start, self.max_catalog_items, self.catalog_page_size);
+            const list = try workspace.alloc(Wire, page);
+            for (self.resource_templates[start .. start + page], 0..) |r, i| list[i] = .{ .uriTemplate = r.uriTemplate, .name = r.name, .description = r.description, .mimeType = r.mimeType };
+            if (start + page < self.resource_templates.len) {
+                const next = try protocol.encodeCursor(workspace, start + page);
+                if (mode == .modern) return try rpc.success(allocator, id, .{ .resultType = "complete", .resourceTemplates = list, .nextCursor = next, .ttlMs = @as(u64, 60_000), .cacheScope = "public", ._meta = self.serverMeta() });
+                return try rpc.success(allocator, id, .{ .resourceTemplates = list, .nextCursor = next });
+            }
+            if (mode == .modern) return try rpc.success(allocator, id, .{ .resultType = "complete", .resourceTemplates = list, .ttlMs = @as(u64, 60_000), .cacheScope = "public", ._meta = self.serverMeta() });
+            return try rpc.success(allocator, id, .{ .resourceTemplates = list });
+        }
+        if (std.mem.eql(u8, method, "resources/read")) {
             const uri = stringParam(req.params, "uri") orelse return try rpc.failure(allocator, id, -32602, "Missing resource URI");
+            if (self.authorize_resource) |authorize| if (!authorize(self.authorization_context, uri)) return try rpc.failure(allocator, id, -32003, "Resource access denied");
             for (self.resources) |r| {
                 if (!std.mem.eql(u8, r.uri, uri)) continue;
                 const body = r.read(r.context, workspace) catch return try rpc.failure(allocator, id, -32603, "Resource read failed");
                 if (body.len > self.max_tool_text_bytes) return try rpc.failure(allocator, id, -32603, "Resource output limit exceeded");
-                return try rpc.success(allocator, id, .{ .contents = .{.{ .uri = r.uri, .mimeType = r.mimeType, .text = body }} });
+                if (mode == .modern) return try rpc.success(allocator, id, .{ .resultType = "complete", .contents = .{try resourceContent(workspace, r.uri, r.mimeType, body)}, .ttlMs = @as(u64, 60_000), .cacheScope = "public", ._meta = self.serverMeta() });
+                return try rpc.success(allocator, id, .{ .contents = .{try resourceContent(workspace, r.uri, r.mimeType, body)} });
+            }
+            for (self.resource_templates) |r| {
+                if (!uriMatchesTemplate(r.uriTemplate, uri)) continue;
+                const body = r.read(r.context, workspace, uri) catch return try rpc.failure(allocator, id, -32603, "Resource read failed");
+                if (body.len > self.max_tool_text_bytes) return try rpc.failure(allocator, id, -32603, "Resource output limit exceeded");
+                if (mode == .modern) return try rpc.success(allocator, id, .{ .resultType = "complete", .contents = .{try resourceContent(workspace, uri, r.mimeType, body)}, .ttlMs = @as(u64, 60_000), .cacheScope = "public", ._meta = self.serverMeta() });
+                return try rpc.success(allocator, id, .{ .contents = .{try resourceContent(workspace, uri, r.mimeType, body)} });
             }
             return try rpc.failure(allocator, id, -32002, "Resource not found");
         }
-        if (mode == .legacy and std.mem.eql(u8, method, "prompts/list")) {
+        if (std.mem.eql(u8, method, "prompts/list")) {
             const Wire = struct { name: []const u8, description: []const u8, arguments: []const protocol.PromptArgument };
-            if (self.prompts.len > self.max_catalog_items) return try rpc.failure(allocator, id, -32603, "Catalog limit exceeded");
-            const list = try workspace.alloc(Wire, self.prompts.len);
-            for (self.prompts, 0..) |p, i| list[i] = .{ .name = p.name, .description = p.description, .arguments = p.arguments };
+            const start = catalogStart(req.params, self.prompts.len) catch return try rpc.failure(allocator, id, protocol.ErrorCode.invalid_params, "Invalid cursor");
+            const page = pageLength(self.prompts.len - start, self.max_catalog_items, self.catalog_page_size);
+            const list = try workspace.alloc(Wire, page);
+            for (self.prompts[start .. start + page], 0..) |p, i| list[i] = .{ .name = p.name, .description = p.description, .arguments = p.arguments };
+            if (start + page < self.prompts.len) {
+                const next = try protocol.encodeCursor(workspace, start + page);
+                if (mode == .modern) return try rpc.success(allocator, id, .{ .resultType = "complete", .prompts = list, .nextCursor = next, .ttlMs = @as(u64, 60_000), .cacheScope = "public", ._meta = self.serverMeta() });
+                return try rpc.success(allocator, id, .{ .prompts = list, .nextCursor = next });
+            }
+            if (mode == .modern) return try rpc.success(allocator, id, .{ .resultType = "complete", .prompts = list, .ttlMs = @as(u64, 60_000), .cacheScope = "public", ._meta = self.serverMeta() });
             return try rpc.success(allocator, id, .{ .prompts = list });
         }
-        if (mode == .legacy and std.mem.eql(u8, method, "prompts/get")) {
+        if (std.mem.eql(u8, method, "prompts/get")) {
             const name = stringParam(req.params, "name") orelse return try rpc.failure(allocator, id, -32602, "Missing prompt name");
             const args = req.params.?.object.get("arguments") orelse std.json.Value{ .object = .{} };
             if (args != .object) return try rpc.failure(allocator, id, -32602, "Invalid prompt arguments");
@@ -128,6 +191,7 @@ pub const Server = struct {
                     if (msg.content.text.len > remaining) return try rpc.failure(allocator, id, -32603, "Prompt output limit exceeded");
                     remaining -= msg.content.text.len;
                 }
+                if (mode == .modern) return try rpc.success(allocator, id, .{ .resultType = "complete", .description = p.description, .messages = messages, ._meta = self.serverMeta() });
                 return try rpc.success(allocator, id, .{ .description = p.description, .messages = messages });
             }
             return try rpc.failure(allocator, id, -32602, "Unknown prompt");
@@ -137,16 +201,29 @@ pub const Server = struct {
                 name: []const u8,
                 description: []const u8,
                 inputSchema: std.json.Value,
+                annotations: protocol.ToolAnnotations,
+                outputSchema: ?std.json.Value,
             };
-            if (self.tools.len > self.max_catalog_items) return try rpc.failure(allocator, id, -32603, "Catalog limit exceeded");
-            const list = try workspace.alloc(WireTool, self.tools.len);
-            for (self.tools, 0..) |tool, index| {
+            const start = catalogStart(req.params, self.tools.len) catch return try rpc.failure(allocator, id, protocol.ErrorCode.invalid_params, "Invalid cursor");
+            const page = pageLength(self.tools.len - start, self.max_catalog_items, self.catalog_page_size);
+            const list = try workspace.alloc(WireTool, page);
+            for (self.tools[start .. start + page], 0..) |tool, index| {
                 list[index] = .{
                     .name = tool.name,
                     .description = tool.description,
                     .inputSchema = tool.input_schema,
+                    .annotations = tool.annotations,
+                    .outputSchema = tool.output_schema,
                 };
             }
+            if (mode == .modern and start + page < self.tools.len) return try rpc.success(allocator, id, .{
+                .resultType = "complete",
+                .tools = list,
+                .nextCursor = try protocol.encodeCursor(workspace, start + page),
+                .ttlMs = @as(u64, 60_000),
+                .cacheScope = "public",
+                ._meta = self.serverMeta(),
+            });
             if (mode == .modern) return try rpc.success(allocator, id, .{
                 .resultType = "complete",
                 .tools = list,
@@ -154,6 +231,7 @@ pub const Server = struct {
                 .cacheScope = "public",
                 ._meta = self.serverMeta(),
             });
+            if (start + page < self.tools.len) return try rpc.success(allocator, id, .{ .tools = list, .nextCursor = try protocol.encodeCursor(workspace, start + page) });
             return try rpc.success(allocator, id, .{ .tools = list });
         }
         if (std.mem.eql(u8, method, "tools/call")) {
@@ -171,7 +249,8 @@ pub const Server = struct {
 
             for (self.tools) |tool| {
                 if (std.mem.eql(u8, name.string, tool.name)) {
-                    if (self.validate_tool_arguments and !@import("schema.zig").validate(tool.input_schema, arguments))
+                    if (self.authorize_tool) |authorize| if (!authorize(self.authorization_context, tool.name, arguments)) return try rpc.failure(allocator, id, -32003, "Tool access denied");
+                    if (self.validate_tool_arguments and tool.input_schema != .null and !@import("schema.zig").validate(tool.input_schema, arguments))
                         return try rpc.failure(allocator, id, protocol.ErrorCode.invalid_params, "Tool arguments failed schema validation");
                     const result = tool.call(tool.context, workspace, arguments) catch protocol.ToolResult{
                         .content = &[_]protocol.TextContent{.{ .text = "Tool execution failed" }},
@@ -187,13 +266,23 @@ pub const Server = struct {
                             return try rpc.failure(allocator, id, protocol.ErrorCode.internal_error, "Tool output limit exceeded");
                         remaining -= item.text.len;
                     }
-                    if (mode == .modern) return try rpc.success(allocator, id, .{
-                        .resultType = "complete",
-                        .content = result.content,
-                        .isError = result.isError,
-                        ._meta = self.serverMeta(),
-                    });
-                    return try rpc.success(allocator, id, result);
+                    if (mode == .modern) {
+                        if (result.structuredContent) |structured| return try rpc.success(allocator, id, .{
+                            .resultType = "complete",
+                            .content = result.content,
+                            .isError = result.isError,
+                            .structuredContent = structured,
+                            ._meta = self.serverMeta(),
+                        });
+                        return try rpc.success(allocator, id, .{
+                            .resultType = "complete",
+                            .content = result.content,
+                            .isError = result.isError,
+                            ._meta = self.serverMeta(),
+                        });
+                    }
+                    if (result.structuredContent) |structured| return try rpc.success(allocator, id, .{ .content = result.content, .isError = result.isError, .structuredContent = structured });
+                    return try rpc.success(allocator, id, .{ .content = result.content, .isError = result.isError });
                 }
             }
             return try rpc.failure(allocator, id, protocol.ErrorCode.invalid_params, "Unknown tool");
@@ -318,6 +407,53 @@ fn stringParam(params: ?std.json.Value, key: []const u8) ?[]const u8 {
     if (p != .object) return null;
     const v = p.object.get(key) orelse return null;
     return if (v == .string and v.string.len != 0) v.string else null;
+}
+
+fn catalogStart(params: ?std.json.Value, len: usize) !usize {
+    const p = params orelse return 0;
+    if (p != .object) return error.InvalidCursor;
+    const cursor = p.object.get("cursor") orelse return 0;
+    if (cursor != .string) return error.InvalidCursor;
+    const start = try protocol.decodeCursor(cursor.string);
+    if (start > len) return error.InvalidCursor;
+    return start;
+}
+
+fn pageLength(remaining: usize, max_items: usize, configured: usize) usize {
+    const safe_max = if (max_items == 0) remaining else max_items;
+    const limit = if (configured == 0) safe_max else @min(configured, safe_max);
+    return @min(remaining, limit);
+}
+
+/// A deliberately conservative URI-template matcher.  It supports the common
+/// `{name}` single-variable form and treats every other template literally;
+/// no filesystem path is ever opened by this matcher.
+fn uriMatchesTemplate(template: []const u8, uri: []const u8) bool {
+    const open = std.mem.indexOfScalar(u8, template, '{') orelse return std.mem.eql(u8, template, uri);
+    const close = std.mem.indexOfScalarPos(u8, template, open + 1, '}') orelse return false;
+    if (close == open + 1) return false;
+    const prefix = template[0..open];
+    const suffix = template[close + 1 ..];
+    if (!std.mem.startsWith(u8, uri, prefix) or !std.mem.endsWith(u8, uri, suffix)) return false;
+    const middle_start = prefix.len;
+    const middle_end = uri.len - suffix.len;
+    if (middle_end < middle_start) return false;
+    const variable = uri[middle_start..middle_end];
+    return variable.len != 0 and std.mem.indexOfAny(u8, variable, "\r\n") == null;
+}
+
+fn resourceContent(a: std.mem.Allocator, uri: []const u8, mime: []const u8, body: []const u8) !protocol.Content {
+    if (std.mem.startsWith(u8, mime, "text/") or mime.len == 0 or std.mem.eql(u8, mime, "application/json"))
+        return .{ .type = "resource", .uri = uri, .mimeType = mime, .resource = blk: {
+            const nested = try a.create(protocol.EmbeddedResource);
+            nested.* = .{ .uri = uri, .mimeType = mime, .text = body };
+            break :blk nested;
+        } };
+    const encoded = try a.alloc(u8, std.base64.standard.Encoder.calcSize(body.len));
+    _ = std.base64.standard.Encoder.encode(encoded, body);
+    const nested = try a.create(protocol.EmbeddedResource);
+    nested.* = .{ .uri = uri, .mimeType = mime, .blob = encoded };
+    return .{ .type = "resource", .uri = uri, .mimeType = mime, .resource = nested };
 }
 fn readExample(_: ?*anyopaque, _: std.mem.Allocator) ![]const u8 {
     return "resource body";
