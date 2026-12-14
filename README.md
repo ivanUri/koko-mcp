@@ -1,6 +1,8 @@
 # koko-mcp
 
-Experimental, dependency-free (outside Zig std), transport-independent **Model Context Protocol** primitives for Zig.
+Experimental, dependency-free (outside Zig std) **Model Context Protocol**
+library for Zig 0.17.1, with bounded JSON-RPC parsing, legacy/modern dispatch,
+STDIO, host-owned HTTP policy and synchronous client adapters.
 
 This is a new, independently written Zig implementation. It is **not** a copy of `koko-core/src/protocols/mcp`; browser operations, V8, HTTP transports, networking, and Koko-specific tools remain in Koko Core.
 
@@ -11,7 +13,11 @@ This is a new, independently written Zig implementation. It is **not** a copy of
 - MCP `2026-07-28` **stateless subset**: `server/discover`, `tools/list`, `tools/call`, with per-request protocol metadata, resultType, cache hints, and server identity.
 - A simple, **transport-neutral** tool dispatch engine with caller-owned callbacks and fixed tool catalog.
 
-**Not a full MCP implementation.** This version does not provide STDIO/Streamable HTTP transports, HTTP authentication, JSON Schema validation, sessions, resource/prompt handlers, cancellation, multi-round-trip requests, subscriptions or full cross-SDK conformance. The legacy initialization helper is stateless and does not itself enforce an initialized connection; a legacy transport integration must enforce lifecycle.
+**Not a full MCP implementation.** The current release includes bounded STDIO
+NDJSON, legacy sessions, resources, prompts, schema validation, cancellation
+hooks and one-shot JSON/SSE HTTP responses. Full Streamable HTTP sessions,
+resumable SSE, network listeners, OAuth, subscriptions, pagination and complete
+SDK conformance remain outside the current scope.
 
 ## Build
 
@@ -39,7 +45,13 @@ MIT licensed original code, independently written against public MCP/JSON-RPC sp
 
 ## Embedding adapters (experimental)
 
-`transport.serve` pumps bounded NDJSON over caller-supplied read/write callbacks. `client.Client` provides synchronous request correlation over a caller-supplied exchange. `http.handle` is a stateless modern JSON HTTP endpoint adapter with exact origin allowlist and optional authorization callback. The host must implement HTTP parsing, sockets, TLS, response headers and authentication policy. SSE, custom mirrored parameter headers, full OAuth, OS stdio executable and conformance remain unimplemented. These adapters are not production-ready.
+`transport.serve` pumps bounded NDJSON over caller-supplied read/write callbacks.
+`client.Client` provides synchronous request correlation over a caller-supplied
+exchange. `http.handle` is a stateless modern JSON HTTP endpoint adapter with
+exact origin matching, optional authorization and one-shot SSE encoding. The
+repository also ships a real STDIO executable. Hosts still implement HTTP
+parsing, sockets, TLS, response headers, authentication and concurrency policy.
+These adapters are experimental and not production-ready.
 
 ### STDIO executable
 
