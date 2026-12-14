@@ -35,9 +35,9 @@ pub const Server = struct {
         if (std.mem.eql(u8, method, "server/discover")) {
             const discovery_mode = detectMode(req.params) catch |err| {
                 return try rpc.failure(allocator, id, if (err == error.UnsupportedProtocolVersion) protocol.ErrorCode.unsupported_protocol_version else protocol.ErrorCode.invalid_params, "Invalid discovery metadata");
-            })) |mode| {
-                if (mode == .legacy and req.params != null) {
-                    return try rpc.failure(allocator, id, protocol.ErrorCode.unsupported_protocol_version, "Unsupported protocol version");
+            };
+            if (discovery_mode == .legacy and req.params != null) {
+                return try rpc.failure(allocator, id, protocol.ErrorCode.unsupported_protocol_version, "Unsupported protocol version");
             }
             return try rpc.success(allocator, id, .{
                 .resultType = "complete",
@@ -205,4 +205,30 @@ test "notifications have no response; wrong protocol is rejected" {
     const result = (try server.handle(allocator, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2099-01-01\"}}}")).?;
     defer allocator.free(result);
     try std.testing.expect(std.mem.indexOf(u8, result, "-32022") != null);
+}
+
+test "discovery rejects unsupported version and malformed metadata" {
+    const allocator = std.testing.allocator;
+    const server: Server = .{ .info = .{ .name = "test", .version = "1" }, .tools = &.{} };
+    const cases = [_][]const u8{
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{\"_meta\":false}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2099-01-01\"}}}",
+    };
+    for (cases) |request| {
+        const response = (try server.handle(allocator, request)).?;
+        defer allocator.free(response);
+        var parsed = try rpc.parse(allocator, response, 4096);
+        defer parsed.deinit();
+        try std.testing.expectEqual(rpc.Kind.failure, parsed.envelope.kind);
+    }
+}
+test "tool text budget rejects oversized output" {
+    const allocator = std.testing.allocator;
+    const catalog = [_]protocol.Tool{.{ .name = "echo", .input_schema = .null, .call = echo }};
+    const server: Server = .{ .info = .{ .name = "test", .version = "1" }, .tools = &catalog, .max_tool_text_bytes = 2 };
+    const response = (try server.handle(allocator, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}")).?;
+    defer allocator.free(response);
+    var parsed = try rpc.parse(allocator, response, 4096);
+    defer parsed.deinit();
+    try std.testing.expectEqual(rpc.Kind.failure, parsed.envelope.kind);
 }
