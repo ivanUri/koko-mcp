@@ -44,3 +44,5 @@ MIT licensed original code, independently written against public MCP/JSON-RPC sp
 ### STDIO executable
 
 Run `zig build` then `zig-out/bin/koko-mcp` (append `.exe` on Windows). The executable exposes an echo tool with schema validation. Run `python tests/stdio_smoke.py` after building to check the real process transport. Cancellation is cooperative via a host callback, not concurrent notification-driven interruption. The parser also rejects nesting beyond 128 levels. The deterministic malformed-input corpus is not coverage-guided fuzzing.
+
+Run `zig build bench -Doptimize=ReleaseFast` for a warmed, 100,000-request in-process ping baseline (JSON output). This measures parsing, dispatch, response encoding and allocation together; it is not a network throughput or tail-latency benchmark.
