@@ -66,6 +66,8 @@ pub fn decodeEventAlloc(a: std.mem.Allocator, bytes: []const u8, limit: usize) !
     errdefer data.deinit(a);
     var id: ?[]u8 = null;
     var event: ?[]u8 = null;
+    errdefer if (id) |value| a.free(value);
+    errdefer if (event) |value| a.free(value);
     var saw_data = false;
     while (nextLine(bytes, &offset)) |line| {
         if (line.len == 0) {
@@ -81,11 +83,14 @@ pub fn decodeEventAlloc(a: std.mem.Allocator, bytes: []const u8, limit: usize) !
             try data.appendSlice(a, value);
             saw_data = true;
         } else if (std.mem.eql(u8, name, "id")) {
+            if (std.mem.indexOfScalar(u8, value, 0) != null) continue;
+            const replacement = try a.dupe(u8, value);
             if (id) |old| a.free(old);
-            id = try a.dupe(u8, value);
+            id = replacement;
         } else if (std.mem.eql(u8, name, "event")) {
+            const replacement = try a.dupe(u8, value);
             if (event) |old| a.free(old);
-            event = try a.dupe(u8, value);
+            event = replacement;
         }
     }
     return error.IncompleteEvent;
@@ -95,6 +100,7 @@ pub const Decoder = struct {
     allocator: std.mem.Allocator,
     buffer: std.ArrayList(u8) = .empty,
     limit: usize,
+    skip_lf: bool = false,
 
     pub fn init(allocator: std.mem.Allocator, limit: usize) Decoder {
         return .{ .allocator = allocator, .limit = limit };
@@ -104,33 +110,35 @@ pub const Decoder = struct {
     }
 
     pub fn feed(self: *Decoder, bytes: []const u8, context: ?*anyopaque, callback: *const fn (?*anyopaque, DecodedEvent) anyerror!void) !void {
-        if (bytes.len > self.limit -| self.buffer.items.len) return error.MessageTooLarge;
-        try self.buffer.appendSlice(self.allocator, bytes);
-        while (findBoundary(self.buffer.items)) |end| {
-            var event = try decodeEventAlloc(self.allocator, self.buffer.items[0..end], self.limit);
-            const consumed = separatorLength(self.buffer.items[end..]);
-            std.mem.copyForwards(u8, self.buffer.items, self.buffer.items[end + consumed ..]);
-            self.buffer.items.len -= end + consumed;
+        // Limit each event, not the total size of a transport read.
+        for (bytes) |byte| {
+            if (self.skip_lf) {
+                self.skip_lf = false;
+                if (byte == '\n') continue;
+            }
+            if (self.buffer.items.len >= self.limit) return error.MessageTooLarge;
+            try self.buffer.append(self.allocator, byte);
+            if (byte != '\n' and byte != '\r') continue;
+            if (!completeEvent(self.buffer.items)) continue;
+            self.skip_lf = byte == '\r';
+            const event = decodeEventAlloc(self.allocator, self.buffer.items, self.limit) catch |err| {
+                if (err != error.MissingData) return err;
+                self.buffer.clearRetainingCapacity();
+                continue;
+            };
+            self.buffer.clearRetainingCapacity();
+            // The callback owns the event, including on callback failure.
             try callback(context, event);
-            // Ownership is transferred to the callback only for the duration
-            // of the call; it may copy or deinit the event there.
-            event = undefined;
         }
     }
 };
 
-fn findBoundary(bytes: []const u8) ?usize {
-    var i: usize = 0;
-    while (i < bytes.len) : (i += 1) {
-        if (bytes[i] == '\n' and i + 1 < bytes.len and bytes[i + 1] == '\n') return i;
-        if (bytes[i] == '\r' and i + 1 < bytes.len and bytes[i + 1] == '\r') return i;
-        if (bytes[i] == '\r' and i + 3 < bytes.len and bytes[i + 1] == '\n' and bytes[i + 2] == '\r' and bytes[i + 3] == '\n') return i;
+fn completeEvent(bytes: []const u8) bool {
+    var offset: usize = 0;
+    while (nextLine(bytes, &offset)) |line| {
+        if (line.len == 0) return true;
     }
-    return null;
-}
-fn separatorLength(bytes: []const u8) usize {
-    if (bytes.len >= 4 and bytes[0] == '\r' and bytes[1] == '\n' and bytes[2] == '\r' and bytes[3] == '\n') return 4;
-    return 2;
+    return false;
 }
 
 fn nextLine(bytes: []const u8, offset: *usize) ?[]const u8 {
@@ -166,4 +174,22 @@ test "SSE joins multiline data and accepts CRLF" {
 test "zero-copy SSE decoder rejects multiple data fields" {
     try std.testing.expectError(error.MultipleDataLines, decode("data: one\ndata: two\n\n", 1024));
     try std.testing.expectError(error.MessageTooLarge, decode("data: x\n\n", 3));
+}
+
+test "incremental SSE dispatches complete events and skips heartbeat comments" {
+    const Harness = struct {
+        fn receive(context: ?*anyopaque, incoming: DecodedEvent) !void {
+            var event = incoming;
+            defer event.deinit(std.testing.allocator);
+            const count: *usize = @ptrCast(@alignCast(context.?));
+            try std.testing.expectEqualStrings("x", event.data);
+            count.* += 1;
+        }
+    };
+    var count: usize = 0;
+    var decoder = Decoder.init(std.testing.allocator, 32);
+    defer decoder.deinit();
+    const wire = ": heartbeat\r\n\r\ndata: x\r\n\r\ndata: x\n\n";
+    for (wire) |byte| try decoder.feed(&.{byte}, &count, Harness.receive);
+    try std.testing.expectEqual(@as(usize, 2), count);
 }
