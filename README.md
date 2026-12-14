@@ -49,7 +49,8 @@ MIT licensed original code, independently written against public MCP/JSON-RPC sp
 `client.Client` provides synchronous request correlation over a caller-supplied
 exchange. `http.handle` is a stateless modern JSON HTTP endpoint adapter with
 exact origin matching, optional authorization, correct JSON/SSE content
-negotiation and one-shot SSE encoding. `sse.decodeAlloc` accepts CRLF and
+negotiation and one-shot SSE encoding. It validates the JSON-RPC envelope once
+and dispatches that parsed envelope through `Server.handleParsed`. `sse.decodeAlloc` accepts CRLF and
 multiline `data:` fields according to the SSE wire format. The repository also
 ships a real STDIO executable. Hosts still implement HTTP parsing, sockets,
 TLS, response headers, authentication and concurrency policy.

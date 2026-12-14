@@ -11,13 +11,16 @@ CI checks were also completed.
 
 The core test suite, all four optimization modes, STDIO smoke test, benchmark,
 and cross-compilation checks pass on the available Windows host. SSE framing
-now handles CRLF and multiline data fields, and HTTP content negotiation covers
-JSON-only and SSE-only clients. This remains an experimental MCP subset and is
-not assessed as a complete production MCP server.
+now handles CRLF and multiline data fields, HTTP content negotiation covers
+JSON-only and SSE-only clients, duplicate top-level JSON-RPC keys are rejected,
+and the HTTP adapter dispatches the already parsed envelope without reparsing
+the request body. This remains an experimental MCP subset and is not assessed
+as a complete production MCP server.
 
 ## 2. Repository state before implementation
 
-- Branch: main, clean at commit cd58573.
+- Initial audited checkout: main at commit cd58573.
+- Final validated checkout for this report: main at commit a77530c.
 - Declared toolchain: Zig 0.17.1.
 - Local baseline: Zig was absent from PATH; the exact 0.17.1 archive was
   installed under the workspace .tools directory for validation.
@@ -41,6 +44,10 @@ executable is a bounded STDIO host around the library.
 - P1: an empty ping result had ambiguous inferred type and serialized as [].
 - P2: source and build files were not formatted under Zig 0.17.1.
 - P2: roadmap and CI did not describe the current adapters and quality gates.
+- P1: duplicate JSON object keys were accepted by the generic JSON parser, so
+  last-write-wins envelope validation could be ambiguous.
+- P1: the HTTP adapter parsed a request for metadata checks and then reparsed
+  the same body in Server.handle().
 
 ## 5. Root causes
 
@@ -61,11 +68,15 @@ Formatting had not been enforced in CI.
   allocating writer reports WriteFailed.
 - Formatted all build.zig and src files with Zig 0.17.1.
 - Added formatting and optimization-mode checks to GitHub Actions.
+- Rejected duplicate top-level JSON-RPC envelope keys before semantic dispatch.
+- Added Server.handleParsed() and changed HTTP dispatch to parse once while
+  retaining arena-backed temporaries and allocator-owned responses.
 - Updated roadmap, README validation notes, and this report.
 
 ## 7. Feature completeness
 
-The implemented subset includes JSON-RPC validation, legacy initialization,
+The implemented subset includes JSON-RPC validation, including duplicate
+top-level key rejection, legacy initialization,
 modern discovery, tools, resources, prompts, bounded schema validation,
 cancellation hooks, bounded NDJSON, synchronous client exchange, STDIO, HTTP
 policy checks, JSON/SSE content negotiation, and one-shot SSE encoding/decoding
@@ -75,7 +86,8 @@ SDK conformance are not implemented.
 
 ## 8. Public API changes
 
-No intentional breaking API change was made. Error propagation is stricter:
+No intentional breaking API change was made. The additive handleParsed() entry
+point lets adapters dispatch an already validated envelope. Error propagation is stricter:
 allocator exhaustion now returns error.OutOfMemory instead of being retried or
 converted to an invalid-input response.
 
@@ -91,7 +103,8 @@ allocator in the executed suite.
 
 The implementation bounds request bytes, JSON nesting, catalog sizes, tool text,
 content items and frame lines. HTTP origin matching is exact and authorization
-is host-supplied. Tool schemas are validation metadata and do not replace host
+is host-supplied. Duplicate top-level JSON-RPC keys are rejected before the
+standard-library object representation can collapse them. Tool schemas are validation metadata and do not replace host
 authorization or sandboxing. There is no built-in TLS, OAuth, network listener,
 concurrency limiter or callback timeout; hosts must provide those controls.
 
@@ -112,7 +125,7 @@ concurrency limiter or callback timeout; hosts must provide those controls.
 
 ## 12. Test results
 
-- VERIFIED: 25/25 Zig tests pass in Debug; ReleaseSafe, ReleaseFast and
+- VERIFIED: all configured Zig tests pass in Debug; ReleaseSafe, ReleaseFast and
   ReleaseSmall test runs pass.
 - VERIFIED: build and format checks pass.
 - VERIFIED: STDIO smoke test passes.
@@ -131,7 +144,7 @@ fuzzing.
 
 The current ReleaseFast in-process benchmark completed 100,000 ping requests:
 
-    {"iterations":100000,"elapsed_ns":62674200,"ns_per_request":626,"response_bytes":3600000}
+    {"iterations":100000,"elapsed_ns":62787500,"ns_per_request":627,"response_bytes":3600000}
 
 No pre-change benchmark was captured, so no before/after performance claim is
 made. This is not a network or tail-latency measurement.
