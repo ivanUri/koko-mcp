@@ -56,12 +56,15 @@ pub const Server = struct {
                 .capabilities = .{ .tools = .{} },
                 .ttlMs = @as(u64, 60_000),
                 .cacheScope = "public",
-                .@"_meta" = self.serverMeta(),
+                ._meta = self.serverMeta(),
             });
         }
         if (std.mem.eql(u8, method, "initialize")) {
             const init_params = req.params orelse return try rpc.failure(allocator, id, protocol.ErrorCode.invalid_params, "Missing initialize params");
-            const p = switch (init_params) { .object => |v| v, else => return try rpc.failure(allocator, id, protocol.ErrorCode.invalid_params, "Invalid initialize params") };
+            const p = switch (init_params) {
+                .object => |v| v,
+                else => return try rpc.failure(allocator, id, protocol.ErrorCode.invalid_params, "Invalid initialize params"),
+            };
             const version = p.get("protocolVersion") orelse return try rpc.failure(allocator, id, protocol.ErrorCode.invalid_params, "Missing protocolVersion");
             if (version != .string or !std.mem.eql(u8, version.string, protocol.legacy_version))
                 return try rpc.failure(allocator, id, protocol.ErrorCode.unsupported_protocol_version, "Unsupported protocol version");
@@ -77,7 +80,8 @@ pub const Server = struct {
         };
 
         if (std.mem.eql(u8, method, "ping") and mode == .legacy) {
-            return try rpc.success(allocator, id, .{});
+            const EmptyResult = struct {};
+            return try rpc.success(allocator, id, EmptyResult{});
         }
         if (mode == .legacy and std.mem.eql(u8, method, "resources/list")) {
             const Wire = struct { uri: []const u8, name: []const u8, description: []const u8, mimeType: []const u8 };
@@ -99,6 +103,7 @@ pub const Server = struct {
         if (mode == .legacy and std.mem.eql(u8, method, "prompts/list")) {
             const Wire = struct { name: []const u8, description: []const u8, arguments: []const protocol.PromptArgument };
             if (self.prompts.len > self.max_catalog_items) return try rpc.failure(allocator, id, -32603, "Catalog limit exceeded");
+            const list = try aa.alloc(Wire, self.prompts.len);
             for (self.prompts, 0..) |p, i| list[i] = .{ .name = p.name, .description = p.description, .arguments = p.arguments };
             return try rpc.success(allocator, id, .{ .prompts = list });
         }
@@ -142,13 +147,16 @@ pub const Server = struct {
                 .tools = list,
                 .ttlMs = @as(u64, 60_000),
                 .cacheScope = "public",
-                .@"_meta" = self.serverMeta(),
+                ._meta = self.serverMeta(),
             });
             return try rpc.success(allocator, id, .{ .tools = list });
         }
         if (std.mem.eql(u8, method, "tools/call")) {
             const params = req.params orelse return try rpc.failure(allocator, id, protocol.ErrorCode.invalid_params, "Missing params");
-            const obj = switch (params) { .object => |v| v, else => return try rpc.failure(allocator, id, protocol.ErrorCode.invalid_params, "Invalid params") };
+            const obj = switch (params) {
+                .object => |v| v,
+                else => return try rpc.failure(allocator, id, protocol.ErrorCode.invalid_params, "Invalid params"),
+            };
             const name = obj.get("name") orelse return try rpc.failure(allocator, id, protocol.ErrorCode.invalid_params, "Missing tool name");
             if (name != .string or name.string.len == 0)
                 return try rpc.failure(allocator, id, protocol.ErrorCode.invalid_params, "Invalid tool name");
@@ -178,7 +186,7 @@ pub const Server = struct {
                         .resultType = "complete",
                         .content = result.content,
                         .isError = result.isError,
-                        .@"_meta" = self.serverMeta(),
+                        ._meta = self.serverMeta(),
                     });
                     return try rpc.success(allocator, id, result);
                 }
@@ -199,9 +207,15 @@ pub const Server = struct {
 /// message shape. A legacy STDIO transport must enforce initialize lifecycle.
 fn detectMode(params: ?std.json.Value) error{ InvalidMetadata, UnsupportedProtocolVersion }!Mode {
     const value = params orelse return .legacy;
-    const obj = switch (value) { .object => |v| v, else => return error.InvalidMetadata };
+    const obj = switch (value) {
+        .object => |v| v,
+        else => return error.InvalidMetadata,
+    };
     const meta_value = obj.get("_meta") orelse return .legacy;
-    const meta = switch (meta_value) { .object => |v| v, else => return error.InvalidMetadata };
+    const meta = switch (meta_value) {
+        .object => |v| v,
+        else => return error.InvalidMetadata,
+    };
     const version = meta.get("io.modelcontextprotocol/protocolVersion") orelse return .legacy;
     if (version != .string) return error.InvalidMetadata;
     if (std.mem.eql(u8, version.string, protocol.legacy_version)) return .legacy;
@@ -300,7 +314,9 @@ fn stringParam(params: ?std.json.Value, key: []const u8) ?[]const u8 {
     const v = p.object.get(key) orelse return null;
     return if (v == .string and v.string.len != 0) v.string else null;
 }
-fn readExample(_: ?*anyopaque, _: std.mem.Allocator) ![]const u8 { return "resource body"; }
+fn readExample(_: ?*anyopaque, _: std.mem.Allocator) ![]const u8 {
+    return "resource body";
+}
 fn promptExample(_: ?*anyopaque, _: std.mem.Allocator, _: std.json.Value) ![]const protocol.PromptMessage {
     return &.{.{ .role = "user", .content = .{ .text = "prompt body" } }};
 }

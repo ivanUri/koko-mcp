@@ -16,9 +16,15 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - run: zig version
+      - run: zig fmt --check build.zig src
       - run: zig build test
+      - run: zig build test -Doptimize=ReleaseSafe
       - run: zig build test -Doptimize=ReleaseFast
+      - run: zig build test -Doptimize=ReleaseSmall
       - run: zig build
       - run: python tests/stdio_smoke.py
       - run: zig build bench -Doptimize=ReleaseFast

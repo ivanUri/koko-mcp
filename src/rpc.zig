@@ -43,13 +43,24 @@ pub fn parse(allocator: std.mem.Allocator, bytes: []const u8, max_bytes: usize) 
     var escaped = false;
     for (bytes) |c| {
         if (quoted) {
-            if (escaped) { escaped = false; continue; }
-            if (c == '\\') { escaped = true; continue; }
+            if (escaped) {
+                escaped = false;
+                continue;
+            }
+            if (c == '\\') {
+                escaped = true;
+                continue;
+            }
             if (c == '"') quoted = false;
         } else switch (c) {
             '"' => quoted = true,
-            '{', '[' => { depth += 1; if (depth > 128) return error.MessageTooDeep; },
-            '}', ']' => { if (depth > 0) depth -= 1; },
+            '{', '[' => {
+                depth += 1;
+                if (depth > 128) return error.MessageTooDeep;
+            },
+            '}', ']' => {
+                if (depth > 0) depth -= 1;
+            },
             else => {},
         }
     }
@@ -177,8 +188,10 @@ test "roundtrip result and error encoding" {
 }
 
 test "reject deep nesting before allocating parser" {
-    const bytes = "[" ** 129 ++ "]" ** 129;
-    try std.testing.expectError(error.MessageTooDeep, parse(std.testing.allocator, bytes, 1024));
+    var bytes: [258]u8 = undefined;
+    @memset(bytes[0..129], '[');
+    @memset(bytes[129..], ']');
+    try std.testing.expectError(error.MessageTooDeep, parse(std.testing.allocator, &bytes, 1024));
 }
 test "deterministic malformed input corpus" {
     var state: u32 = 12345;

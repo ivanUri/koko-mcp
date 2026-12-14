@@ -1,24 +1,25 @@
 # Roadmap and quality gates
 
-## Phase 0 — protocol foundation (this commit)
-- JSON-RPC 2.0 envelope validation and response serialization.
-- Transport-neutral tools catalog and one-shot callback dispatch.
-- Legacy 2025-11-25 initialization response helper.
-- Modern 2026-07-28 discovery and stateless tools subset.
-- Unit tests, multi-platform CI, explicit allocator ownership.
+## Implemented in 0.1.0-dev
 
-## Phase 1 — correctness
-- Strict legacy lifecycle state in transport adapters.
-- JSON Schema 2020-12 validation for tool arguments and schemas.
-- Prompt and resource registry, pagination, error types and authorization hooks.
-- Modern protocol metadata, cancellation, limits and advanced input requests.
-- Official SDK interoperability/conformance tests and fuzzing.
+- Strict JSON-RPC 2.0 envelope validation with bounded depth and message size.
+- Legacy `2025-11-25` lifecycle, tools, resources, prompts and schema validation.
+- Modern `2026-07-28` discovery metadata, tools, cancellation hook and bounded catalogs.
+- Bounded NDJSON framing, synchronous client correlation and a real STDIO executable.
+- Stateless HTTP request policy with exact origin matching, authorization callback,
+  protocol-header correlation and one-shot JSON/SSE responses.
+- Explicit allocator ownership, allocation-failure regression coverage and a
+  reproducible in-process benchmark.
 
-## Phase 2 — transports
-- Bounded STDIO NDJSON transport.
-- Streamable HTTP with protocol headers, auth and SSE response streams.
-- Nonblocking I/O support and benchmark harness.
+## Remaining before a stable release
 
-## Phase 3 — integration
-- Migrate Koko Core MCP transport/protocol incrementally, preserve existing browser behavior and WPT/agent regression suites.
-- Publish a stable version only after compatibility/security gates.
+- Full MCP Streamable HTTP session/event semantics and resumable SSE streams.
+- Network listener, TLS, OAuth and host-level authentication integration.
+- Complete protocol surface: pagination, subscriptions, resource templates and
+  advanced request types.
+- Official SDK interoperability/conformance tests and coverage-guided fuzzing.
+- Integration with Koko Core while preserving its browser, WPT and agent suites.
+
+Do not describe the current adapters as a complete MCP implementation. Hosts must
+continue to bound transport lines, concurrent work, callback duration and output,
+and must authorize tool execution independently.

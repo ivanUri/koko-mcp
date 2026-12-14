@@ -14,7 +14,7 @@ pub const Framer = struct {
             self.used = 0;
             self.discarding = false;
             if (dropped) return .oversized;
-            return .{ .line = self.buffer[0..if (n > 0 and self.buffer[n-1] == '\r') n-1 else n] };
+            return .{ .line = self.buffer[0..if (n > 0 and self.buffer[n - 1] == '\r') n - 1 else n] };
         }
         if (self.discarding) return .pending;
         if (self.used == self.buffer.len) {

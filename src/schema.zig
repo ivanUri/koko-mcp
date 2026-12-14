@@ -18,7 +18,13 @@ fn check(schema: Value, value: Value, depth: usize) bool {
         if (t != .string) return false;
         const name = t.string;
         const actual: []const u8 = switch (value) {
-            .object => "object", .array => "array", .string => "string", .integer => "integer", .float, .number_string => "number", .bool => "boolean", .null => "null",
+            .object => "object",
+            .array => "array",
+            .string => "string",
+            .integer => "integer",
+            .float, .number_string => "number",
+            .bool => "boolean",
+            .null => "null",
         };
         if (!std.mem.eql(u8, name, actual) and !(value == .integer and std.mem.eql(u8, name, "number"))) return false;
     }

@@ -12,8 +12,10 @@ pub const Session = struct {
 
     pub fn handle(self: *Session, server: *const Server, allocator: std.mem.Allocator, input: []const u8) !?[]u8 {
         if (self.state == .closed) return error.SessionClosed;
-        var parsed = rpc.parse(allocator, input, server.max_request_bytes) catch
+        var parsed = rpc.parse(allocator, input, server.max_request_bytes) catch |err| {
+            if (err == error.OutOfMemory) return err;
             return server.handle(allocator, input);
+        };
         defer parsed.deinit();
         const req = parsed.envelope;
         const method = req.method orelse return server.handle(allocator, input);
@@ -53,4 +55,11 @@ test "legacy lifecycle" {
     try std.testing.expect(session.state == .ready);
     session.close();
     try std.testing.expectError(error.SessionClosed, session.handle(&server, a, ""));
+}
+
+test "propagates session allocation failure" {
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    const server: Server = .{ .info = .{ .name = "test", .version = "1" }, .tools = &.{} };
+    var session: Session = .{};
+    try std.testing.expectError(error.OutOfMemory, session.handle(&server, failing.allocator(), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}"));
 }

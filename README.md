@@ -48,3 +48,10 @@ Run `zig build` then `zig-out/bin/koko-mcp` (append `.exe` on Windows). The exec
 Run `zig build bench -Doptimize=ReleaseFast` for a warmed, 100,000-request in-process ping baseline (JSON output). This measures parsing, dispatch, response encoding and allocation together; it is not a network throughput or tail-latency benchmark.
 
 The HTTP adapter can now return a single complete SSE event (`prefer_sse`), not a live or resumable stream. `client.LegacyClient` performs initialize/initialized negotiation over host callbacks. Catalog listing has a configurable item limit. Network listeners, full OAuth, asynchronous cancellation and interoperability remain outstanding.
+
+### Validation
+
+CI runs formatting, Debug, ReleaseSafe, ReleaseFast and ReleaseSmall tests on
+Windows, Linux and macOS. The STDIO smoke test and benchmark run on each matrix
+entry. This project does not currently provide a coverage-guided fuzz target;
+the parser includes a deterministic malformed-input corpus instead.

@@ -31,7 +31,9 @@ pub const Policy = struct {
     context: ?*anyopaque = null,
     authorize: ?*const fn (?*anyopaque, ?[]const u8) bool = null,
 };
-fn eq(a: []const u8, b: []const u8) bool { return std.mem.eql(u8, a, b); }
+fn eq(a: []const u8, b: []const u8) bool {
+    return std.mem.eql(u8, a, b);
+}
 fn field(v: std.json.Value, key: []const u8) ?[]const u8 {
     if (v != .object) return null;
     const x = v.object.get(key) orelse return null;
@@ -44,7 +46,10 @@ fn match(actual: ?[]const u8, expected: ?[]const u8) bool {
 pub fn handle(server: *const Server, a: std.mem.Allocator, policy: Policy, req: Request) !Response {
     if (req.origin) |origin| {
         var allowed = false;
-        for (policy.origins) |candidate| if (eq(origin, candidate)) { allowed = true; break; };
+        for (policy.origins) |candidate| if (eq(origin, candidate)) {
+            allowed = true;
+            break;
+        };
         if (!allowed) return .{ .status = 403 };
     }
     if (policy.authorize) |auth| {
