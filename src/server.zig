@@ -11,6 +11,9 @@ pub const Server = struct {
     tools: []const protocol.Tool,
     resources: []const protocol.Resource = &.{},
     prompts: []const protocol.Prompt = &.{},
+    /// Host-controlled cooperative cancellation check; callbacks may poll the same token.
+    cancel_context: ?*anyopaque = null,
+    is_cancelled: ?*const fn (?*anyopaque, std.json.Value) bool = null,
     max_content_items: usize = 4096,
     max_request_bytes: usize = 1024 * 1024,
     validate_tool_arguments: bool = false,
@@ -25,7 +28,7 @@ pub const Server = struct {
 
         var parsed = rpc.parse(aa, input, self.max_request_bytes) catch |err| {
             if (err == error.OutOfMemory) return err;
-            const invalid = err == error.InvalidEnvelope or err == error.MessageTooLarge;
+            const invalid = err == error.InvalidEnvelope or err == error.MessageTooLarge or err == error.MessageTooDeep;
             return try rpc.failure(allocator, .null, if (invalid) protocol.ErrorCode.invalid_request else protocol.ErrorCode.parse_error, if (invalid) "Invalid request" else "Parse error");
         };
         defer parsed.deinit();
@@ -36,6 +39,9 @@ pub const Server = struct {
 
         const id = req.id.?;
         const method = req.method.?;
+        if (self.is_cancelled) |check| {
+            if (check(self.cancel_context, id)) return try rpc.failure(allocator, id, -32800, "Request cancelled");
+        }
         if (std.mem.eql(u8, method, "server/discover")) {
             const discovery_mode = detectMode(req.params) catch |err| {
                 return try rpc.failure(allocator, id, if (err == error.UnsupportedProtocolVersion) protocol.ErrorCode.unsupported_protocol_version else protocol.ErrorCode.invalid_params, "Invalid discovery metadata");
@@ -156,6 +162,9 @@ pub const Server = struct {
                         .isError = true,
                     };
                     if (result.content.len > self.max_content_items) return try rpc.failure(allocator, id, -32603, "Too many content items");
+                    if (self.is_cancelled) |check| {
+                        if (check(self.cancel_context, id)) return try rpc.failure(allocator, id, -32800, "Request cancelled");
+                    }
                     var remaining = self.max_tool_text_bytes;
                     for (result.content) |item| {
                         if (item.text.len > remaining)

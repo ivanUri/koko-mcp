@@ -37,6 +37,22 @@ fn validId(value: std.json.Value, allow_null: bool) bool {
 
 pub fn parse(allocator: std.mem.Allocator, bytes: []const u8, max_bytes: usize) !Parsed {
     if (bytes.len > max_bytes) return error.MessageTooLarge;
+    // Bound structural nesting before the allocating parser. Strings are skipped.
+    var depth: usize = 0;
+    var quoted = false;
+    var escaped = false;
+    for (bytes) |c| {
+        if (quoted) {
+            if (escaped) { escaped = false; continue; }
+            if (c == '\\') { escaped = true; continue; }
+            if (c == '"') quoted = false;
+        } else switch (c) {
+            '"' => quoted = true,
+            '{', '[' => { depth += 1; if (depth > 128) return error.MessageTooDeep; },
+            '}', ']' => { if (depth > 0) depth -= 1; },
+            else => {},
+        }
+    }
     var parsed = try std.json.parseFromSlice(std.json.Value, allocator, bytes, .{ .allocate = .alloc_always });
     errdefer parsed.deinit();
 
@@ -158,4 +174,22 @@ test "roundtrip result and error encoding" {
     var error_msg = try parse(allocator, encoded_err, 1024);
     defer error_msg.deinit();
     try std.testing.expectEqual(Kind.failure, error_msg.envelope.kind);
+}
+
+test "reject deep nesting before allocating parser" {
+    const bytes = "[" ** 129 ++ "]" ** 129;
+    try std.testing.expectError(error.MessageTooDeep, parse(std.testing.allocator, bytes, 1024));
+}
+test "deterministic malformed input corpus" {
+    var state: u32 = 12345;
+    var buf: [128]u8 = undefined;
+    for (0..2048) |i| {
+        const len = i % buf.len;
+        for (buf[0..len]) |*b| {
+            state = state *% 1664525 +% 1013904223;
+            b.* = @truncate(state >> 16);
+        }
+        var parsed = parse(std.testing.allocator, buf[0..len], buf.len) catch continue;
+        parsed.deinit();
+    }
 }

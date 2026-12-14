@@ -19,3 +19,5 @@ jobs:
       - run: zig version
       - run: zig build test
       - run: zig build test -Doptimize=ReleaseFast
+      - run: zig build
+      - run: python tests/stdio_smoke.py

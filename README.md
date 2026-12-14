@@ -40,3 +40,7 @@ MIT licensed original code, independently written against public MCP/JSON-RPC sp
 ## Embedding adapters (experimental)
 
 `transport.serve` pumps bounded NDJSON over caller-supplied read/write callbacks. `client.Client` provides synchronous request correlation over a caller-supplied exchange. `http.handle` is a stateless modern JSON HTTP endpoint adapter with exact origin allowlist and optional authorization callback. The host must implement HTTP parsing, sockets, TLS, response headers and authentication policy. SSE, custom mirrored parameter headers, full OAuth, OS stdio executable and conformance remain unimplemented. These adapters are not production-ready.
+
+### STDIO executable
+
+Run `zig build` then `zig-out/bin/koko-mcp` (append `.exe` on Windows). The executable exposes an echo tool with schema validation. Run `python tests/stdio_smoke.py` after building to check the real process transport. Cancellation is cooperative via a host callback, not concurrent notification-driven interruption. The parser also rejects nesting beyond 128 levels. The deterministic malformed-input corpus is not coverage-guided fuzzing.
