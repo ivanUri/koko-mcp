@@ -10,6 +10,7 @@ pub const Server = struct {
     info: protocol.Implementation,
     tools: []const protocol.Tool,
     max_request_bytes: usize = 1024 * 1024,
+    validate_tool_arguments: bool = false,
     max_tool_text_bytes: usize = 1024 * 1024,
 
     /// Returns allocator-owned JSON response, or null for notifications.
@@ -103,6 +104,8 @@ pub const Server = struct {
 
             for (self.tools) |tool| {
                 if (std.mem.eql(u8, name.string, tool.name)) {
+                    if (self.validate_tool_arguments and !@import("schema.zig").validate(tool.input_schema, arguments))
+                        return try rpc.failure(allocator, id, protocol.ErrorCode.invalid_params, "Tool arguments failed schema validation");
                     const result = tool.call(tool.context, aa, arguments) catch protocol.ToolResult{
                         .content = &[_]protocol.TextContent{.{ .text = "Tool execution failed" }},
                         .isError = true,
